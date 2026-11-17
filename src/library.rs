@@ -713,7 +713,8 @@ impl App {
             ui.add_enabled_ui(!self.caption_styles.is_empty(), |ui| {
                 egui::ComboBox::from_id_salt("capstyle_all").selected_text("My styles").width(110.0).show_ui(ui, |ui| {
                     for (i, st) in self.caption_styles.iter().enumerate() {
-                        if ui.selectable_label(false, &st.name).on_hover_text(format!("{}, size {:.0}, {}", st.look.font, st.look.size, st.look.word_mode.name())).clicked() {
+                        let name = if st.for_new { format!("⭐ {}", st.name) } else { st.name.clone() };
+                        if ui.selectable_label(false, name).on_hover_text(crate::details::style_tip(st)).clicked() {
                             pick = Some(i);
                         }
                     }
@@ -724,15 +725,13 @@ impl App {
             });
             if let Some(i) = pick {
                 let st = self.caption_styles[i].clone();
+                let t = self.playhead;
                 let mut n = 0;
                 for (ti, ci) in self.project.captions() {
                     let c = &mut self.project.tracks[ti].clips[ci];
-                    if let Some(s) = c.text.as_mut() {
-                        crate::capstyles::apply(s, &st);
+                    if c.text.is_some() {
+                        crate::capstyles::apply_to_clip(c, &st, t);
                         n += 1;
-                    }
-                    if let (Some(p), true) = (st.place, c.keyframes.is_empty()) {
-                        c.transform = p;
                     }
                 }
                 self.notify(format!("\"{}\" put on {n} captions", st.name));

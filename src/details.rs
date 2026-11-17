@@ -272,19 +272,28 @@ fn my_looks_ui(ui: &mut egui::Ui, g: &mut crate::model::Grade, looks: &mut Vec<c
     }
 }
 
+/// What a saved caption style holds, in one line for its hover text.
+pub fn style_tip(st: &crate::capstyles::CaptionStyle) -> String {
+    let place = match st.place {
+        Some(p) => format!("placed at {:.0}%, {:.0}%, size {:.0}%", p.x * 50.0 + 50.0, 50.0 - p.y * 50.0, p.scale * 100.0),
+        None => "stays where each caption is".to_string(),
+    };
+    format!("{}, size {:.0}, {}; {place}", st.look.font, st.look.size, st.look.word_mode.name())
+}
+
 /// "My styles": put one of the person's saved caption styles on this text (its font, size,
 /// colours, effects, word display and place; the words stay), save this text's style under a
 /// name, or delete one. Saved styles live in the settings folder, so every project has them.
-/// Returns the place put on the text, if a style with one was picked.
+/// `now` is where the text sits at the playhead, saved with a style. Returns the style picked,
+/// whose look is already on the text; the caller puts its place on the clip.
 fn caption_styles_ui(
     ui: &mut egui::Ui,
     s: &mut crate::model::TextStyle,
-    tf: Option<&mut crate::model::Transform>,
+    now: crate::model::Transform,
     styles: &mut Vec<crate::capstyles::CaptionStyle>,
-) -> Option<crate::model::Transform> {
+) -> Option<crate::capstyles::CaptionStyle> {
     let mut changed = false;
     let mut placed = None;
-    let mut tf = tf;
     let cur = styles.iter().position(|st| crate::capstyles::matches(s, st));
     ui.horizontal(|ui| {
         ui.add_sized([86.0, 20.0], egui::Label::new(RichText::new("Style").color(MUTED)));
@@ -295,6 +304,7 @@ fn caption_styles_ui(
         };
         let mut pick = None;
         let mut remove = None;
+        let mut star = None;
         egui::ComboBox::from_id_salt("capstyles").selected_text(shown).width(150.0).show_ui(ui, |ui| {
             if styles.is_empty() {
                 ui.label(RichText::new("Save a style below to see it here.").color(MUTED));
@@ -304,20 +314,26 @@ fn caption_styles_ui(
                     if ui.small_button("✖").on_hover_text("Delete this style").clicked() {
                         remove = Some(i);
                     }
-                    if ui.selectable_label(cur == Some(i), &st.name).on_hover_text(format!("{}, size {:.0}, {}", st.look.font, st.look.size, st.look.word_mode.name())).clicked() {
+                    let mark = RichText::new("⭐").color(if st.for_new { ACCENT } else { MUTED });
+                    let tip = if st.for_new { "New captions start with this style (click to stop)" } else { "Start every new caption with this style" };
+                    if ui.small_button(mark).on_hover_text(tip).clicked() {
+                        star = Some(i);
+                    }
+                    if ui.selectable_label(cur == Some(i), &st.name).on_hover_text(style_tip(st)).clicked() {
                         pick = Some(i);
                     }
                 });
             }
         })
         .response
-        .on_hover_text("Your own caption styles, kept for every project: font, size, colours, outline, background, glow, shadow, how the words show, animations and where it sits. Picking one puts it on this text; the words stay.");
+        .on_hover_text("Your own caption styles, kept for every project: font, size, colours, outline, background, glow, shadow, bend, letter case, how the words show, animations and where it sits. Picking one puts all of it on this text; the words stay.");
         if let Some(i) = pick {
             crate::capstyles::apply(s, &styles[i]);
-            if let (Some(p), Some(t)) = (styles[i].place, tf.as_deref_mut()) {
-                *t = p;
-                placed = Some(p);
-            }
+            placed = Some(styles[i].clone());
+        }
+        if let Some(i) = star {
+            crate::capstyles::star(styles, i);
+            changed = true;
         }
         if let Some(i) = remove {
             styles.remove(i);
@@ -338,7 +354,7 @@ fn caption_styles_ui(
         } else {
             b.on_disabled_hover_text("Give the style a name first")
         };
-        if (b.clicked() || (enter && ok)) && crate::capstyles::put(styles, &name, s, tf.as_deref().copied()).is_some() {
+        if (b.clicked() || (enter && ok)) && crate::capstyles::put(styles, &name, s, Some(now)).is_some() {
             name = name.trim().chars().take(crate::capstyles::NAME_MAX).collect();
             changed = true;
         }
@@ -1064,14 +1080,16 @@ impl App {
         let share = self.project.captions_share_style;
         let Some(before) = self.project.clip(id).and_then(|c| c.text.clone()) else { return };
         let placed;
+        let playhead = self.playhead;
         {
             let Some(c) = self.project.clip_mut(id) else { return };
             let dur = c.duration;
+            // where the caption sits now (at the playhead, when it moves), for saving a style
+            let now = crate::capstyles::place_of(c, playhead);
             let Some(s) = c.text.as_mut() else { return };
             ui.add(egui::TextEdit::multiline(&mut s.content).thai().desired_rows(3).desired_width(f32::INFINITY).hint_text("Type your text"));
             heading(ui, "My styles");
-            let tf = if c.keyframes.is_empty() { Some(&mut c.transform) } else { None };
-            placed = caption_styles_ui(ui, s, tf, &mut self.caption_styles);
+            placed = caption_styles_ui(ui, s, now, &mut self.caption_styles);
             heading(ui, "Font");
             ui.horizontal(|ui| {
                 ui.add_sized([86.0, 20.0], egui::Label::new(RichText::new("Font").color(MUTED)));
@@ -1234,13 +1252,15 @@ impl App {
         if after.case != before.case && after.kind == TextKind::Caption {
             self.project.set_caption_case(after.case);
         }
-        // a style's place goes to every caption too when they share one style
-        if let (Some(tf), true, TextKind::Caption) = (placed, share, after.kind) {
-            for (ti, ci) in self.project.captions() {
-                let c = &mut self.project.tracks[ti].clips[ci];
-                if c.keyframes.is_empty() {
-                    c.transform = tf;
+        // a picked style's place goes on this caption, and on every caption when they share
+        // one style; captions that move keep their motion, shifted to the saved place
+        if let Some(st) = placed {
+            if share && after.kind == TextKind::Caption {
+                for (ti, ci) in self.project.captions() {
+                    crate::capstyles::apply_to_clip(&mut self.project.tracks[ti].clips[ci], &st, playhead);
                 }
+            } else if let Some(c) = self.project.clip_mut(id) {
+                crate::capstyles::apply_to_clip(c, &st, playhead);
             }
         }
         if after.kind == TextKind::Caption {

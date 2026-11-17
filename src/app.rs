@@ -1178,14 +1178,23 @@ impl App {
             style.size = size;
             c.transform.y = y;
         }
+        let mut reused = false;
         if style.kind == TextKind::Caption && self.project.captions_share_style {
             if let Some(&(ti, ci)) = self.project.captions().first() {
                 let o = self.project.tracks[ti].clips[ci].clone();
                 style.copy_look(o.text.as_ref().unwrap());
                 c.transform = o.transform;
+                reused = true;
             }
         }
+        let caption = style.kind == TextKind::Caption;
         c.text = Some(style);
+        // otherwise the person's starred style, if they have one
+        if caption && !reused {
+            if let Some(st) = crate::capstyles::for_new(&self.caption_styles) {
+                crate::capstyles::apply_to_clip(&mut c, st, t);
+            }
+        }
         self.project.place_free(TrackKind::Text, c);
         self.selection = Selection::Clip(id);
     }
@@ -1957,11 +1966,19 @@ impl App {
             st.size = size;
             st.word_times = times;
             st.word_texts = texts;
+            let mut reused = false;
             if let (true, Some(o)) = (reuse_look, &look) {
                 st.copy_look(o.text.as_ref().unwrap());
                 clip.transform = o.transform;
+                reused = true;
             }
             clip.text = Some(st);
+            // otherwise the person's starred style, if they have one
+            if !reused {
+                if let Some(s) = crate::capstyles::for_new(&self.caption_styles) {
+                    crate::capstyles::apply_to_clip(&mut clip, s, start);
+                }
+            }
             clips.push(clip);
         }
         if !own_track {
