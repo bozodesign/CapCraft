@@ -835,19 +835,17 @@ impl App {
     }
 
     fn speed_ui(&mut self, ui: &mut egui::Ui, id: u64) {
-        let max_len = {
-            let Some(c) = self.project.clip(id) else { return };
-            let mut probe = c.clone();
-            probe.speed = 1.0;
-            self.project.max_duration(&probe)
-        };
-        let has_len = self.project.clip(id).and_then(|c| c.media).and_then(|m| self.project.media(m)).map(|m| m.has_length()).unwrap_or(false);
-        let Some(c) = self.project.clip_mut(id) else { return };
+        let Some(c) = self.project.clip(id) else { return };
         heading(ui, "Speed");
-        let mut s = c.speed;
+        let old = c.speed;
+        let mut s = old;
+        let mut dragging = false;
+        let mut done = false;
         ui.horizontal(|ui| {
             ui.add_sized([86.0, 20.0], egui::Label::new(RichText::new("Speed").color(MUTED)));
-            ui.add(egui::Slider::new(&mut s, SPEED_MIN..=SPEED_MAX).logarithmic(true).suffix("×").max_decimals(2));
+            let r = ui.add(egui::Slider::new(&mut s, SPEED_MIN..=SPEED_MAX).logarithmic(true).suffix("×").max_decimals(2));
+            dragging = r.dragged();
+            done = r.drag_stopped() || r.lost_focus();
         });
         ui.horizontal(|ui| {
             for p in [0.5, 1.0, 1.5, 2.0, 3.0, 5.0] {
@@ -856,16 +854,11 @@ impl App {
                 }
             }
         });
-        // updateVideoSpeed refuses speeds below 1e-6; length = source length / speed
-        if s >= SPEED_EPSILON && (s - c.speed).abs() > 1e-6 {
-            let content = c.duration * c.speed;
-            c.speed = s;
-            c.duration = (content / s).max(0.05);
-            if has_len {
-                let lim = (max_len - c.src_in).max(0.05) / s;
-                c.duration = c.duration.min(lim);
-            }
+        // slower = longer, faster = shorter; on whole frames once the slider is let go
+        if (s - old).abs() > 1e-9 || done {
+            self.project.set_speed(id, s, !dragging);
         }
+        let Some(c) = self.project.clip(id) else { return };
         ui.horizontal(|ui| {
             ui.label(RichText::new(format!("Length on the timeline: {:.2} s", c.duration)).color(MUTED));
             hint(ui, "Faster clips get shorter, slower ones longer (length = source length / speed). Up to 5x the voice keeps its pitch; above 5x the pitch changes.");

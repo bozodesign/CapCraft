@@ -1810,6 +1810,64 @@ impl Project {
         gone
     }
 
+    /// Change a clip's speed as the original's updateVideoSpeed (videoeditor.dll 0x18296b050)
+    /// does: the clip keeps showing the same part of its file, so its length becomes that
+    /// part's length / speed (slower = longer), on whole frames of the project (FrameFpsHolder,
+    /// when `on_frames`; off while the slider is still being dragged, so the part shown never
+    /// drifts). Its animations, keyframes and volume points stretch by the same ratio
+    /// (adjust_video_animation_duration, new length / old length). On the main track the clips
+    /// after it move along (adjust_track_after_segment); on other tracks, clips a longer clip
+    /// now runs into move to another track (move_segments_if_conflict). Speeds below
+    /// SPEED_EPSILON are refused.
+    pub fn set_speed(&mut self, clip_id: u64, speed: f64, on_frames: bool) -> bool {
+        if speed < SPEED_EPSILON {
+            return false;
+        }
+        let fps = self.fps.max(1.0);
+        let Some((ti, ci)) = self.find_clip(clip_id) else { return false };
+        let avail = self.tracks[ti].clips[ci].media.and_then(|m| self.media(m)).filter(|m| m.has_length()).map(|m| m.duration);
+        let c = &mut self.tracks[ti].clips[ci];
+        let old = c.duration;
+        // the part of the file the clip shows (never past the file's end)
+        let mut part = c.duration * c.speed;
+        if let Some(d) = avail {
+            part = part.min((d - c.src_in).max(0.0));
+        }
+        let mut len = part / speed;
+        if on_frames {
+            len = (len * fps).round() / fps;
+        }
+        let len = len.max(1.0 / fps);
+        if (speed - c.speed).abs() < 1e-9 && (len - old).abs() < 1e-9 {
+            return false;
+        }
+        let ratio = if old > 0.0 { len / old } else { 1.0 };
+        c.speed = speed;
+        c.duration = len;
+        for k in c.keyframes.iter_mut() {
+            k.t *= ratio;
+        }
+        for p in c.vol_points.iter_mut() {
+            p.t *= ratio;
+        }
+        let r32 = ratio as f32;
+        c.anim_in_len *= r32;
+        c.anim_out_len *= r32;
+        c.fade_in = (c.fade_in * r32).min(fade_limit(len));
+        c.fade_out = (c.fade_out * r32).min(fade_limit(len));
+        let kind = self.tracks[ti].kind;
+        if kind != TrackKind::Main && len > old {
+            let me = self.tracks[ti].clips[ci].clone();
+            let (hit, keep): (Vec<Clip>, Vec<Clip>) = std::mem::take(&mut self.tracks[ti].clips).into_iter().partition(|o| o.id != me.id && overlaps(o, &me));
+            self.tracks[ti].clips = keep;
+            for o in hit {
+                self.place_free(kind, o);
+            }
+        }
+        self.relayout();
+        true
+    }
+
     /// The clips in the same group as this one (itself included), or just itself.
     pub fn group_of(&self, clip_id: u64) -> Vec<u64> {
         let g = self.clip(clip_id).and_then(|c| c.group);
@@ -2523,6 +2581,54 @@ mod media_group_tests {
             p.remove_media(id);
         }
         assert_eq!(p.media.len(), 1);
+    }
+
+    #[test]
+    fn slowing_a_clip_makes_it_longer_even_after_a_cut() {
+        let mut p = Project::new("t");
+        p.media = vec![media(1, "a.mp4")];
+        p.media[0].duration = 10.0;
+        p.next_id = 10;
+        let mi = p.main_index();
+        // the second half of a cut clip: shows 6-10 s of the file
+        let mut c = Clip::new(10, Some(1), 0.0, 4.0);
+        c.src_in = 6.0;
+        c.keyframes.push(Keyframe { t: 2.0, tf: Transform::default() });
+        c.anim_in_len = 0.5;
+        p.tracks[mi].clips.push(c);
+        p.tracks[mi].clips.push(Clip::new(11, Some(1), 4.0, 2.0));
+        p.relayout();
+        assert!(p.set_speed(10, 0.5, true));
+        let c = p.clip(10).unwrap();
+        assert!((c.duration - 8.0).abs() < 1e-9, "{}", c.duration);
+        assert!((c.keyframes[0].t - 4.0).abs() < 1e-9);
+        assert!((c.anim_in_len - 1.0).abs() < 1e-6);
+        // the next clip on the main track moves along
+        assert!((p.clip(11).unwrap().start - 8.0).abs() < 1e-9);
+        // faster again: back to 4 s, the same part of the file
+        p.set_speed(10, 1.0, true);
+        assert!((p.clip(10).unwrap().duration - 4.0).abs() < 1e-9);
+        // lengths land on whole frames once let go
+        p.set_speed(10, 3.0, true);
+        let d = p.clip(10).unwrap().duration * p.fps;
+        assert!((d - d.round()).abs() < 1e-6);
+        assert!(!p.set_speed(10, 0.0, true));
+    }
+
+    #[test]
+    fn a_slowed_overlay_clip_pushes_the_one_it_runs_into_to_another_track() {
+        let mut p = Project::new("t");
+        p.media = vec![media(1, "a.mp4")];
+        p.next_id = 10;
+        p.place_free(TrackKind::Overlay, Clip::new(10, Some(1), 0.0, 2.0));
+        p.place_free(TrackKind::Overlay, Clip::new(11, Some(1), 3.0, 1.0));
+        let (t0, _) = p.find_clip(11).unwrap();
+        p.set_speed(10, 0.5, true);
+        let (ta, _) = p.find_clip(10).unwrap();
+        let (tb, _) = p.find_clip(11).unwrap();
+        assert_eq!(ta, t0);
+        assert_ne!(ta, tb);
+        assert!((p.clip(11).unwrap().start - 3.0).abs() < 1e-9);
     }
 
     #[test]
