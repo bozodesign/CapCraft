@@ -120,10 +120,28 @@ pub fn save(items: &[Item]) {
     }
 }
 
-/// Two paths name the same file (Windows paths ignore case and slash direction).
+/// A path written the way the original compares material paths
+/// (DraftStore::removeMaterial, videoeditor.dll 0x1812df950): every `/` becomes `\`, and
+/// doubled `\` collapse into one, except the `\\` a network path starts with.
+pub fn tidy_path(s: &str) -> String {
+    let s = s.replace('/', "\\");
+    // a network path (\\server\...) keeps its two leading backslashes
+    let keep = if s.starts_with("\\\\") && !s[2..].starts_with('\\') { 2 } else { 0 };
+    let mut out = String::with_capacity(s.len());
+    out.push_str(&s[..keep]);
+    for c in s[keep..].chars() {
+        if c == '\\' && out.len() > keep && out.ends_with('\\') {
+            continue;
+        }
+        out.push(c);
+    }
+    out
+}
+
+/// Two paths name the same file: tidied as the original does (`tidy_path`); Windows paths
+/// also ignore case.
 pub fn same_path(a: &str, b: &str) -> bool {
-    let n = |s: &str| s.replace('/', "\\").to_lowercase();
-    n(a) == n(b)
+    tidy_path(a).to_lowercase() == tidy_path(b).to_lowercase()
 }
 
 /// A first guess at what a file is for, from its name and type.
@@ -183,6 +201,14 @@ pub fn rename(it: &mut Item, name: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn paths_are_compared_as_the_original_tidies_them() {
+        assert_eq!(tidy_path("C:/clips//intro.mp4"), "C:\\clips\\intro.mp4");
+        assert_eq!(tidy_path("\\\\server\\share\\\\a.mp4"), "\\\\server\\share\\a.mp4");
+        assert!(same_path("C:/Clips//Intro.mp4", "c:\\clips\\intro.mp4"));
+        assert!(!same_path("C:/clips/a.mp4", "C:/clips/b.mp4"));
+    }
 
     #[test]
     fn timeline_clips_are_kept_with_times_from_the_first_and_survive_a_save() {
