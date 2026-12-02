@@ -1158,6 +1158,14 @@ impl App {
                 color_row(ui, "Highlight", &mut s.word_color);
             }
             if s.word_mode != WordMode::All {
+                ui.horizontal(|ui| {
+                    ui.add_sized([86.0, 20.0], egui::Label::new(RichText::new("Pop").color(MUTED)));
+                    ui.checkbox(&mut s.word_pop, "Pop each word").on_hover_text(format!(
+                        "Each word shows a little bigger ({:.0}%) the moment it's said, then settles to its size in {:.1} s: a small bounce that draws the eye to it",
+                        crate::model::WORD_POP_SCALE * 100.0,
+                        crate::model::WORD_POP_SECS
+                    ));
+                });
                 let n = s.spans(dur).len();
                 let each = if n > 0 { dur / n as f64 } else { 0.0 };
                 if s.heard() || (n > 0 && n == s.word_times.len()) {

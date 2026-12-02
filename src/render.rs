@@ -752,6 +752,9 @@ fn blend_mask(out: &mut [u8], mask: &[f32], c: [u8; 4], ox: i64, oy: i64, w: usi
 struct WordDraw {
     upto: usize,
     hl: Option<(usize, usize)>,
+    /// The word being said drawn bigger round its own middle (start, end, size in thousandths),
+    /// for "Pop each word".
+    pop: Option<(usize, usize, u16)>,
 }
 
 /// Thai vowels and tone marks that belong to the letter before them: a line never breaks right
@@ -1058,7 +1061,21 @@ fn raster_flat(s: &TextStyle, visible: usize, px: f32, max_w: f32, words: Option
     let glow_r = if s.glow { s.glow_range / 100.0 * px * TEXT_GLOW_RANGE_PX } else { 0.0 };
     let (gdx, gdy) = if s.glow { (s.glow_h / 100.0 * px * TEXT_GLOW_SHIFT_PX, -s.glow_v / 100.0 * px * TEXT_GLOW_SHIFT_PX) } else { (0.0, 0.0) };
     let reach = (shadow_d + shadow_blur * 2.0).max(bg_px.max(bg_py) + bg_ox.abs().max(bg_oy.abs())).max(glow_r * 2.0 + gdx.abs().max(gdy.abs()));
-    let pad = (stroke_px + reach + px * 0.15 + 2.0).ceil();
+    // a popping word grows and its neighbours move aside by half its growth each way: room for
+    // that at its biggest (WORD_POP_SCALE) all round, so the text holds still while it settles
+    let pop_room = words.and_then(|d| d.pop).map(|(a, b, _)| {
+        let widest = (0..lines.len())
+            .map(|li| {
+                let inside: Vec<&Shaped> = shaped[li].iter().filter(|g| idx_lines[li].get(g.ci).map(|&at| at >= a && at < b).unwrap_or(false)).collect();
+                let x0 = inside.iter().map(|g| g.pen).fold(f32::INFINITY, f32::min);
+                let x1 = inside.iter().map(|g| g.pen + g.adv).fold(f32::NEG_INFINITY, f32::max);
+                if x0.is_finite() { x1 - x0 } else { 0.0 }
+            })
+            .fold(0.0, f32::max);
+        let grow = crate::model::WORD_POP_SCALE - 1.0;
+        (widest * grow / 2.0).max(px * grow)
+    }).unwrap_or(0.0);
+    let pad = (stroke_px + reach + px * 0.15 + pop_room + 2.0).ceil();
     let italic_extra = if s.italic { text_h * 0.2 } else { 0.0 };
     let w = (text_w + italic_extra + pad * 2.0).ceil() as usize + 2;
     let h = (text_h + pad * 2.0).ceil() as usize + 2;
@@ -1075,6 +1092,15 @@ fn raster_flat(s: &TextStyle, visible: usize, px: f32, max_w: f32, words: Option
         };
         let baseline = pad + li as f32 * line_h + sf.ascent();
         let mut drawn_to = x_start;
+        // the popping word on this line: its middle, and how much bigger it is
+        let pop_at = words.and_then(|d| d.pop).filter(|p| p.2 != 1000).and_then(|(a, b, q)| {
+            let inside = |g: &&Shaped| idx_lines[li].get(g.ci).map(|&at| at >= a && at < b).unwrap_or(false);
+            let x0 = shaped[li].iter().filter(inside).map(|g| x_start + g.pen).fold(f32::INFINITY, f32::min);
+            let x1 = shaped[li].iter().filter(inside).map(|g| x_start + g.pen + g.adv).fold(f32::NEG_INFINITY, f32::max);
+            let k = q as f32 / 1000.0;
+            // how far the words before and after it move aside: half its growth each
+            x0.is_finite().then(|| (a, b, (x0 + x1) / 2.0, baseline - (sf.ascent() + sf.descent()) / 2.0, k, (x1 - x0) * (k - 1.0) / 2.0))
+        });
         for g in &shaped[li] {
             // the typewriter shows whole letters with their marks (one shaped cluster)
             if shown + g.ci >= visible {
@@ -1083,7 +1109,12 @@ fn raster_flat(s: &TextStyle, visible: usize, px: f32, max_w: f32, words: Option
             let at = idx_lines[li].get(g.ci).copied().unwrap_or(usize::MAX);
             let hidden = words.map(|d| at >= d.upto).unwrap_or(false);
             let lit = words.and_then(|d| d.hl).map(|(a, b)| at >= a && at < b).unwrap_or(false);
-            let gl = g.gid.with_scale_and_position(PxScale::from(px), ab_glyph::point(x_start + g.x, baseline + g.y));
+            let (gx0, gy0) = (x_start + g.x, baseline + g.y);
+            let gl = match pop_at {
+                Some((a, b, cx, cy, k, _)) if at >= a && at < b => g.gid.with_scale_and_position(PxScale::from(px * k), ab_glyph::point(cx + (gx0 - cx) * k, cy + (gy0 - cy) * k)),
+                Some((_, _, cx, _, _, side)) => g.gid.with_scale_and_position(PxScale::from(px), ab_glyph::point(gx0 + if x_start + g.pen < cx { -side } else { side }, gy0)),
+                _ => g.gid.with_scale_and_position(PxScale::from(px), ab_glyph::point(gx0, gy0)),
+            };
             if let Some(og) = font.outline_glyph(gl).filter(|_| !hidden) {
                 let b = og.px_bounds();
                 og.draw(|gx, gy, c| {
@@ -1524,15 +1555,19 @@ impl Renderer {
             let spans = crate::model::readable(typed.spans(c.duration), c.duration);
             if let Some(i) = word_at(&spans, lt as f64) {
                 let wsp = spans[i];
+                // "Pop each word": the word just said shows bigger and settles (WORD_POP_SCALE)
+                let k = if s.word_pop { crate::model::word_pop_scale(lt - wsp.t0_ms as f32 / 1000.0) } else { 1.0 };
+                let pop = s.word_pop.then(|| (wsp.start, wsp.end, (k * 1000.0).round() as u16));
                 match s.word_mode {
                     WordMode::One => {
+                        look.extra_scale *= k;
                         let mut o = s.clone();
                         o.content = s.content.chars().skip(wsp.start).take(wsp.end - wsp.start).collect();
                         o.word_mode = WordMode::All;
                         one_word = Some(o);
                     }
-                    WordMode::Highlight => words = Some(WordDraw { upto: usize::MAX, hl: Some((wsp.start, wsp.end)) }),
-                    WordMode::Build => words = Some(WordDraw { upto: wsp.end, hl: None }),
+                    WordMode::Highlight => words = Some(WordDraw { upto: usize::MAX, hl: Some((wsp.start, wsp.end)), pop }),
+                    WordMode::Build => words = Some(WordDraw { upto: wsp.end, hl: None, pop }),
                     WordMode::All => {}
                 }
             }
@@ -1988,16 +2023,63 @@ mod tests {
         assert_eq!(word_at(&w, 9.0), Some(2));
     }
 
+    /// A picture of a popping word, to look at: `cargo test -- --ignored pop_picture`.
+    #[test]
+    #[ignore]
+    fn pop_picture() {
+        let mut s = TextStyle::new("this word pops", TextKind::Caption);
+        s.word_mode = crate::model::WordMode::Highlight;
+        let f = raster_text_words(&s, usize::MAX, 64.0, 4000.0, Some(WordDraw { upto: usize::MAX, hl: Some((5, 9)), pop: Some((5, 9, 1300)) }));
+        let mut bg = vec![40u8; f.w * f.h * 4];
+        for (o, p) in bg.chunks_mut(4).zip(f.data.chunks(4)) {
+            let a = p[3] as f32 / 255.0;
+            for i in 0..3 {
+                o[i] = (p[i] as f32 * a + 40.0 * (1.0 - a)) as u8;
+            }
+            o[3] = 255;
+        }
+        let out = std::env::temp_dir().join("capcraft_pop.png");
+        image::save_buffer(&out, &bg, f.w as u32, f.h as u32, image::ColorType::Rgba8).unwrap();
+        println!("{}", out.display());
+    }
+
+    #[test]
+    fn a_popping_word_shows_bigger_then_settles_and_the_text_stays_put() {
+        use crate::model::{word_pop_scale, WORD_POP_SCALE, WORD_POP_SECS};
+        assert_eq!(word_pop_scale(0.0), WORD_POP_SCALE);
+        assert!(word_pop_scale(WORD_POP_SECS / 2.0) > 1.0 && word_pop_scale(WORD_POP_SECS / 2.0) < WORD_POP_SCALE);
+        assert_eq!(word_pop_scale(WORD_POP_SECS), 1.0);
+        assert_eq!(word_pop_scale(-1.0), 1.0);
+        assert!(word_pop_scale(0.05) > word_pop_scale(0.1), "it only shrinks back");
+        let mut s = TextStyle::new("one two three", TextKind::Caption);
+        s.stroke = false;
+        let ink = |f: &Frame| f.data.chunks(4).filter(|p| p[3] > 128).count();
+        let settled = raster_text_words(&s, usize::MAX, 48.0, 4000.0, Some(WordDraw { upto: usize::MAX, hl: None, pop: Some((4, 7, 1000)) }));
+        let big = raster_text_words(&s, usize::MAX, 48.0, 4000.0, Some(WordDraw { upto: usize::MAX, hl: None, pop: Some((4, 7, 1300)) }));
+        assert_eq!((settled.w, settled.h), (big.w, big.h), "the text keeps its size and place while a word pops");
+        assert!(ink(&big) > ink(&settled), "the popping word has more ink");
+        // the words beside it move aside, half each way: the middle of the text stays
+        let col = |f: &Frame, x: usize| (0..f.h).any(|y| f.data[(y * f.w + x) * 4 + 3] > 128);
+        let mid = |f: &Frame| {
+            let l = (0..f.w).find(|&x| col(f, x)).unwrap();
+            let r = (0..f.w).rev().find(|&x| col(f, x)).unwrap();
+            (l + r) as f32 / 2.0
+        };
+        assert!((mid(&big) - mid(&settled)).abs() <= 2.0, "{} vs {}", mid(&big), mid(&settled));
+        let span = |f: &Frame| (0..f.w).rev().find(|&x| col(f, x)).unwrap() - (0..f.w).find(|&x| col(f, x)).unwrap();
+        assert!(span(&big) > span(&settled), "the line is wider while the word is big");
+    }
+
     #[test]
     fn build_up_hides_later_words_and_highlight_colours_one() {
         let mut s = TextStyle::new("one two three", TextKind::Caption);
         s.stroke = false;
         let ink = |f: &Frame| f.data.chunks(4).filter(|p| p[3] > 128).count();
         let all = raster_text_words(&s, usize::MAX, 48.0, 4000.0, None);
-        let first = raster_text_words(&s, usize::MAX, 48.0, 4000.0, Some(WordDraw { upto: 3, hl: None }));
+        let first = raster_text_words(&s, usize::MAX, 48.0, 4000.0, Some(WordDraw { upto: 3, hl: None, pop: None }));
         assert_eq!((all.w, all.h), (first.w, first.h), "the layout stays put while words appear");
         assert!(ink(&first) * 2 < ink(&all));
-        let lit = raster_text_words(&s, usize::MAX, 48.0, 4000.0, Some(WordDraw { upto: usize::MAX, hl: Some((4, 7)) }));
+        let lit = raster_text_words(&s, usize::MAX, 48.0, 4000.0, Some(WordDraw { upto: usize::MAX, hl: Some((4, 7)), pop: None }));
         let yellow = lit.data.chunks(4).filter(|p| p[3] > 200 && p[2] < 80 && p[0] > 200).count();
         assert!(yellow > 50, "the word being said is in the highlight colour");
     }

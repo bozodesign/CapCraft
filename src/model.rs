@@ -1085,6 +1085,22 @@ impl WordMode {
 }
 
 pub const WORD_HIGHLIGHT_DEFAULT: [u8; 4] = [255, 214, 10, 255];
+
+/// "Pop each word" (the person's request): a word shows this much bigger the moment it's said,
+/// then settles to its size over `WORD_POP_SECS`. CapCraft's own values: the original keeps its
+/// word-by-word animations in downloaded effect packs, not in its code.
+pub const WORD_POP_SCALE: f32 = 1.3;
+pub const WORD_POP_SECS: f32 = 0.2;
+
+/// How big a popping word is `since` seconds after it's said: `WORD_POP_SCALE` at once, easing
+/// out to 1 (a quadratic ease, fastest at first).
+pub fn word_pop_scale(since: f32) -> f32 {
+    if !(since >= 0.0) || since >= WORD_POP_SECS {
+        return 1.0;
+    }
+    let k = 1.0 - since / WORD_POP_SECS;
+    1.0 + (WORD_POP_SCALE - 1.0) * k * k
+}
 fn word_highlight_default() -> [u8; 4] {
     WORD_HIGHLIGHT_DEFAULT
 }
@@ -1364,6 +1380,9 @@ pub struct TextStyle {
     /// Letter case shown (Tt, TT, tt); the typed text is kept as it is.
     #[serde(default)]
     pub case: TextCase,
+    /// Word by word: each word pops (shows bigger, then settles) when it's said.
+    #[serde(default)]
+    pub word_pop: bool,
     /// The language the words were translated into (a code such as "es"), for captions made by
     /// translating another track; None for words as typed or heard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1425,6 +1444,7 @@ impl TextStyle {
             word_times: vec![],
             word_texts: vec![],
             case: TextCase::None,
+            word_pop: false,
             lang: None,
             from_text: None,
         }
