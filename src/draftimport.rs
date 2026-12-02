@@ -170,7 +170,10 @@ pub fn text_style(m: &Value) -> TextStyle {
             s.shadow_angle = f(&sh["angle"]) as f32;
             s.shadow_blur = f(&sh["feather"]) as f32;
         }
-    } else if let Some(z) = m["font_size"].as_f64() {
+    } else if let Some(z) = m["font_size"].as_f64().filter(|z| *z > 0.0) {
+        // the original's text-template upgrade (TextTemplateUtils::text_template_upgrade_pc,
+        // videoeditor.dll 0x1826d4c90) writes font_size 0 and an empty font_title on the texts
+        // it makes, their size living in content's styles: a 0 keeps CapCraft's own size
         s.size = z as f32;
     }
     s.align = m["alignment"].as_u64().unwrap_or(1).min(2) as u8;
@@ -352,6 +355,8 @@ pub fn from_json(j: &Value, name: &str, probe: &dyn Fn(u64, &Path) -> Option<Med
             if !k.is_null() {
                 c.transform.x = f(&k["transform"]["x"]) as f32;
                 c.transform.y = f(&k["transform"]["y"]) as f32;
+                // the original keeps scale x and y apart (from_json PersistentScale 0x180dda1f0);
+                // CapCraft has one size, so x (they're equal unless stretched)
                 c.transform.scale = k["scale"]["x"].as_f64().unwrap_or(1.0) as f32;
                 c.transform.rotation = f(&k["rotation"]) as f32;
                 c.transform.opacity = k["alpha"].as_f64().unwrap_or(1.0) as f32;
@@ -480,6 +485,9 @@ mod tests {
         assert_eq!(audio.clips[0].speed, 2.0);
         assert_eq!(strip_tags("<font id=\"\">[Hi]</font>"), "Hi");
         assert_eq!(font_for("Nunito-ExtraBoldItalic.ttf", false), "Sans Bold");
+        // a text the template upgrade made: font_size 0 and no styles keeps a size you can see
+        let t = text_style(&json!({"type": "text", "content": "plain words", "font_size": 0}));
+        assert_eq!((t.content.as_str(), t.size), ("plain words", crate::model::CAPTION_SIZE_DEFAULT));
     }
 }
 
