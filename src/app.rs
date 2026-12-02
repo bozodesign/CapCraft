@@ -2836,14 +2836,19 @@ impl App {
             ui.label(egui::RichText::new(timecode(self.playhead, self.project.fps)).color(ACCENT).monospace());
             ui.label(egui::RichText::new(format!("/ {}", timecode(self.project.duration(), self.project.fps))).color(MUTED).monospace());
             let w = ui.available_width();
-            ui.add_space((w / 2.0 - 150.0).max(0.0));
+            // the three buttons with room between them, so a slip of the hand doesn't hit the
+            // one beside Play (the person's request)
+            let row = TRANSPORT_BOX * 2.0 + TRANSPORT_PLAY.x + TRANSPORT_GAP * 2.0;
+            ui.add_space((w / 2.0 - 150.0 - row / 2.0 + 60.0).max(0.0));
             if transport_button(ui, false).on_hover_text("Start").clicked() {
                 self.seek(0.0);
             }
+            ui.add_space(TRANSPORT_GAP);
             let icon = if self.playing { "⏸" } else { "▶" };
-            if ui.add(egui::Button::new(egui::RichText::new(icon).size(20.0)).frame(false)).on_hover_text("Play / pause (Space)").clicked() {
+            if ui.add(egui::Button::new(egui::RichText::new(icon).size(20.0)).frame(false).min_size(TRANSPORT_PLAY)).on_hover_text("Play / pause (Space)").clicked() {
                 self.toggle_play();
             }
+            ui.add_space(TRANSPORT_GAP);
             if transport_button(ui, true).on_hover_text("End").clicked() {
                 let d = self.project.duration();
                 self.seek(d);
@@ -3065,6 +3070,10 @@ impl App {
 /// bar and a triangle pointing at it (End is Start mirrored).
 const TRANSPORT_BOX: f32 = 24.0;
 const TRANSPORT_ICON: f32 = 12.0;
+/// Room between the player's Start, Play and End buttons, and Play's own clickable size
+/// (CapCraft's own, the person's request: their hand kept hitting the button beside Play).
+const TRANSPORT_GAP: f32 = 18.0;
+const TRANSPORT_PLAY: Vec2 = Vec2::new(36.0, 32.0);
 fn transport_button(ui: &mut egui::Ui, end: bool) -> egui::Response {
     let (rect, resp) = ui.allocate_exact_size(Vec2::splat(TRANSPORT_BOX), egui::Sense::click());
     let col = if resp.hovered() { Color32::WHITE } else { TEXT };

@@ -176,6 +176,15 @@ pub fn text_style(m: &Value) -> TextStyle {
         // it makes, their size living in content's styles: a 0 keeps CapCraft's own size
         s.size = z as f32;
     }
+    // the heard words with their times, as the original keeps them: three lists side by side,
+    // start_time and end_time in whole ms from the clip's start and text
+    // (RecognizedSubtitleWord, from_json videoeditor.dll 0x180dd2270). The spaces between
+    // words are entries of their own; CapCraft keeps only the words
+    let (times, texts) = heard_words(&m["words"]);
+    if !texts.is_empty() {
+        s.word_times = times;
+        s.word_texts = texts;
+    }
     s.align = m["alignment"].as_u64().unwrap_or(1).min(2) as u8;
     if let Some(v) = m["letter_spacing"].as_f64() {
         s.letter_spacing = v as f32;
@@ -191,6 +200,27 @@ pub fn text_style(m: &Value) -> TextStyle {
         }
     }
     s
+}
+
+/// A draft text's heard words: their [start, end] times (ms from the clip's start) and the
+/// words, spaces left out. Lists that don't line up give nothing.
+pub fn heard_words(w: &Value) -> (Vec<[i32; 2]>, Vec<String>) {
+    let (Some(st), Some(en), Some(tx)) = (w["start_time"].as_array(), w["end_time"].as_array(), w["text"].as_array()) else { return (vec![], vec![]) };
+    if st.len() != en.len() || st.len() != tx.len() {
+        return (vec![], vec![]);
+    }
+    let mut times = vec![];
+    let mut texts = vec![];
+    for ((a, b), t) in st.iter().zip(en).zip(tx) {
+        let t = t.as_str().unwrap_or("").trim();
+        if t.is_empty() {
+            continue;
+        }
+        let (a, b) = (a.as_i64().unwrap_or(0) as i32, b.as_i64().unwrap_or(0) as i32);
+        times.push([a, b.max(a)]);
+        texts.push(t.to_string());
+    }
+    (times, texts)
 }
 
 /// Words with any <tags> taken out (older drafts' text).
@@ -485,6 +515,12 @@ mod tests {
         assert_eq!(audio.clips[0].speed, 2.0);
         assert_eq!(strip_tags("<font id=\"\">[Hi]</font>"), "Hi");
         assert_eq!(font_for("Nunito-ExtraBoldItalic.ttf", false), "Sans Bold");
+        // heard words come with their times, the spaces between them left out
+        let (t, w) = heard_words(&json!({"start_time": [0, 320, 320], "end_time": [320, 320, 900], "text": ["are", " ", "you"]}));
+        assert_eq!((t, w), (vec![[0, 320], [320, 900]], vec!["are".to_string(), "you".to_string()]));
+        assert!(heard_words(&json!({"start_time": [0], "end_time": [], "text": ["x"]})).1.is_empty());
+        let heard = text_style(&json!({"type": "subtitle", "content": "{\"text\":\"are you\"}", "words": {"start_time": [0, 320, 320], "end_time": [320, 320, 900], "text": ["are", " ", "you"]}}));
+        assert!(heard.heard() && heard.word_texts.len() == 2);
         // a text the template upgrade made: font_size 0 and no styles keeps a size you can see
         let t = text_style(&json!({"type": "text", "content": "plain words", "font_size": 0}));
         assert_eq!((t.content.as_str(), t.size), ("plain words", crate::model::CAPTION_SIZE_DEFAULT));
