@@ -673,11 +673,20 @@ impl App {
                 }
             }
         }
+        // only the selected clip's ends can be dragged to trim it (the person's rule, so two
+        // clips side by side never leave a doubt which one moves); it's looked at first, so at a
+        // cut its end wins over its neighbour's
+        let sel = match self.selection {
+            Selection::Clip(id) => Some(id),
+            _ => None,
+        };
         for row in rows {
             if !row.rect.y_range().contains(p.y) {
                 continue;
             }
-            for c in self.project.tracks[row.ti].clips.iter().rev() {
+            let clips = &self.project.tracks[row.ti].clips;
+            let order = clips.iter().filter(|c| Some(c.id) == sel).chain(clips.iter().rev().filter(|c| Some(c.id) != sel));
+            for c in order {
                 let r = Self::clip_rect(row, c, view);
                 if p.x >= r.left() - 3.0 && p.x <= r.right() + 3.0 {
                     if let Some(band) = sound_band(&self.project, row.kind, c, r).filter(|b| b.height() >= 12.0 && r.width() >= 24.0) {
@@ -703,11 +712,16 @@ impl App {
                         }
                     }
                     let edge = (r.width() / 4.0).clamp(2.0, 7.0);
-                    if p.x - r.left() < edge {
-                        return Hit::Edge(c.id, true);
-                    }
-                    if r.right() - p.x < edge {
-                        return Hit::Edge(c.id, false);
+                    if sel == Some(c.id) {
+                        if p.x - r.left() < edge {
+                            return Hit::Edge(c.id, true);
+                        }
+                        if r.right() - p.x < edge {
+                            return Hit::Edge(c.id, false);
+                        }
+                    } else if p.x < r.left() || p.x > r.right() {
+                        // just past an unselected clip's end: that's its neighbour's, or nothing
+                        continue;
                     }
                     return Hit::Clip(c.id);
                 }
@@ -808,6 +822,62 @@ impl App {
         true
     }
 
+
+    /// While a library file is dragged over the timeline: where it would go in if let go now,
+    /// worked out as the drop itself does (`add_media_on`, then `add_media_at`). On the main
+    /// track the gap opens between the clips; on an overlay or sound track it goes in at the
+    /// join and the clips after it move right. None when it would go on a free spot or a new
+    /// track (the line shows that).
+    fn lib_drop_preview(&self, media_id: u64, row: Option<Row>, above: bool, t: f64) -> Option<MovePreview> {
+        let m = self.project.media(media_id)?;
+        let len = self.default_len(m);
+        let mut starts = vec![];
+        // dropped on an overlay or sound track that takes it
+        if let Some(r) = row {
+            let tr = &self.project.tracks[r.ti];
+            let ok = match r.kind {
+                TrackKind::Audio => m.kind == MediaKind::Audio,
+                TrackKind::Overlay => m.kind != MediaKind::Audio,
+                _ => false,
+            };
+            if ok && !tr.locked {
+                let mut copy = tr.clone();
+                insert_on(&mut copy, Clip::new(u64::MAX, Some(media_id), t.max(0.0), len));
+                let mut slot = None;
+                for x in &copy.clips {
+                    if x.id == u64::MAX {
+                        slot = Some((r.ti, x.start, x.duration));
+                    } else {
+                        starts.push((x.id, x.start));
+                    }
+                }
+                return Some(MovePreview { floating: vec![], starts, slot, keep_times: false });
+            }
+        }
+        // otherwise the main track, unless it goes on an overlay or sound track of its own
+        let main = m.kind != MediaKind::Audio
+            && !matches!(row.map(|r| r.kind), Some(TrackKind::Overlay) | Some(TrackKind::Text))
+            && !(row.is_none() && above);
+        if !main {
+            return None;
+        }
+        let mi = self.project.main_index();
+        let at = self.main_insert_index(t, None);
+        let clips = &self.project.tracks[mi].clips;
+        let mut x = 0.0;
+        let mut slot = None;
+        for i in 0..=clips.len() {
+            if i == at.min(clips.len()) {
+                slot = Some((mi, x, len));
+                x += len;
+            }
+            if i < clips.len() {
+                starts.push((clips[i].id, x));
+                x += clips[i].duration - Project::transition_len(clips, i);
+            }
+        }
+        Some(MovePreview { floating: vec![], starts, slot, keep_times: false })
+    }
 
     fn tl_toolbar(&mut self, ui: &mut egui::Ui) {
         ui.horizontal(|ui| {
@@ -1245,6 +1315,7 @@ impl App {
 
         // ---- drops from the library
         let mut drop_line: Option<(f32, Option<Rect>)> = None;
+        let mut lib_mv: Option<MovePreview> = None;
         if let Some(item) = self.lib_drag.clone() {
             if let Some(p) = ui.ctx().pointer_interact_pos().filter(|p| area.contains(*p)) {
                 // over a track: that one; just above or below the main track: the main track
@@ -1264,6 +1335,11 @@ impl App {
                     }
                 }
                 drop_line = Some((view.x(line_t), row.map(|r| r.rect)));
+                // a file from the library: the gap it will go in at, the clips after it moved
+                // aside, as when a clip on the timeline is dragged in between others
+                if let LibItem::Media(mid) = &item {
+                    lib_mv = self.lib_drop_preview(*mid, row, above, t);
+                }
                 if ui.input(|i| i.pointer.any_released()) {
                     match item {
                         LibItem::Media(id) if row.map(|r| self.add_media_on(id, r.ti, t)).unwrap_or(false) => {}
@@ -1300,6 +1376,8 @@ impl App {
                         }
                     }
                     self.lib_drag = None;
+                    lib_mv = None;
+                    drop_line = None;
                 }
             }
         }
@@ -1322,7 +1400,7 @@ impl App {
         // the track closes the gap when it's let go
         let trim_shift = self.main_trim_shift();
         // moving a clip: where the other clips would be if it were let go now
-        let mv = self.move_preview(&rows, ptr, view);
+        let mv = self.move_preview(&rows, ptr, view).or_else(|| lib_mv.take());
         let picked = self.group();
         for row in &rows {
             let tr = &self.project.tracks[row.ti];
@@ -1425,6 +1503,20 @@ impl App {
                     self.draw_clip(&painter, &c, row.kind, r, true, false, view, content);
                 }
             }
+        }
+        // a file from the library: the box it will go in, with its name
+        let lib_slot = self.lib_drag.as_ref().and(mv.as_ref()).and_then(|m| m.slot);
+        if let (Some((sti, s, len)), Some(LibItem::Media(mid))) = (lib_slot, self.lib_drag.as_ref()) {
+            if let Some(row) = rows.iter().find(|r| r.ti == sti) {
+                let slot = Rect::from_min_max(pos2(view.x(s), row.rect.top() + 1.0), pos2(view.x(s + len).max(view.x(s) + 4.0), row.rect.bottom() - 1.0));
+                painter.rect_filled(slot, 4.0, MOVE_SLOT);
+                painter.rect_stroke(slot, 4.0, Stroke::new(2.0_f32, ACCENT), StrokeKind::Inside);
+                if let Some(m) = self.project.media(*mid) {
+                    let cp = painter.with_clip_rect(slot.shrink(4.0).intersect(content));
+                    cp.text(slot.left_center() + vec2(8.0, 0.0), Align2::LEFT_CENTER, &m.name, FontId::proportional(11.0), Color32::from_gray(220));
+                }
+            }
+            drop_line = None;
         }
         if let Some((x, r)) = drop_line {
             let (top, bot) = r.map(|r| (r.top() - 3.0, r.bottom() + 3.0)).unwrap_or((content.top(), content.bottom()));

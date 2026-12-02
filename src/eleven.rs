@@ -152,6 +152,11 @@ pub fn message(body: &str) -> String {
 /// shows in the list of running programs). Returns the answer and its status code. `cancel` is
 /// asked while waiting; it stops the request.
 pub fn curl(config: &str, cancel: &dyn Fn() -> bool) -> Result<(String, u16), String> {
+    curl_as(config, cancel, "ElevenLabs")
+}
+
+/// `curl`, for any online service: `service` names it in messages.
+pub fn curl_as(config: &str, cancel: &dyn Fn() -> bool, service: &str) -> Result<(String, u16), String> {
     // Windows' own curl first (another program's copy may be first on the PATH)
     let sys = std::env::var_os("SystemRoot").map(|r| Path::new(&r).join("System32").join("curl.exe")).filter(|p| p.is_file());
     let mut c = match sys {
@@ -163,7 +168,7 @@ pub fn curl(config: &str, cancel: &dyn Fn() -> bool) -> Result<(String, u16), St
         use std::os::windows::process::CommandExt;
         c.creation_flags(0x0800_0000);
     }
-    let mut child = c.args(["-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Couldn't reach ElevenLabs (curl): {e}"))?;
+    let mut child = c.args(["-K", "-"]).stdin(Stdio::piped()).stdout(Stdio::piped()).stderr(Stdio::piped()).spawn().map_err(|e| format!("Couldn't reach {service} (curl): {e}"))?;
     if let Some(mut i) = child.stdin.take() {
         let _ = i.write_all(config.as_bytes());
     }
@@ -199,7 +204,7 @@ pub fn curl(config: &str, cancel: &dyn Fn() -> bool) -> Result<(String, u16), St
         None => (String::new(), 0),
     };
     if code == 0 {
-        return Err(format!("Couldn't reach ElevenLabs. {}", err.trim()));
+        return Err(format!("Couldn't reach {service}. {}", err.trim()));
     }
     Ok((body, code))
 }

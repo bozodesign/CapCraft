@@ -186,6 +186,12 @@ pub struct App {
     pub show_settings: bool,
     /// Auto captions running in the background.
     pub speech_job: Option<Arc<Mutex<crate::speech::State>>>,
+    /// A caption track being translated: the work, the captions it started from and the language.
+    pub translate_job: Option<(Arc<Mutex<crate::translate::State>>, Vec<u64>, String)>,
+    /// The language picked for translating captions.
+    pub translate_lang: String,
+    /// The caption track the Captions tab shows (its track id).
+    pub caption_track: Option<u64>,
     /// The voice changer window and its work (voice.rs).
     pub voice: crate::voice::Panel,
     avatar_tex: Option<(String, Option<TextureHandle>)>,
@@ -437,6 +443,9 @@ impl App {
             mine_thumbs: HashMap::new(),
             show_settings: false,
             speech_job: None,
+            translate_job: None,
+            translate_lang: crate::translate::LANG_DEFAULT.to_string(),
+            caption_track: None,
             voice: crate::voice::Panel::default(),
             avatar_tex: None,
         };
@@ -1178,24 +1187,39 @@ impl App {
             style.size = size;
             c.transform.y = y;
         }
-        let mut reused = false;
-        if style.kind == TextKind::Caption && self.project.captions_share_style {
-            if let Some(&(ti, ci)) = self.project.captions().first() {
-                let o = self.project.tracks[ti].clips[ci].clone();
-                style.copy_look(o.text.as_ref().unwrap());
-                c.transform = o.transform;
-                reused = true;
-            }
-        }
         let caption = style.kind == TextKind::Caption;
         c.text = Some(style);
-        // otherwise the person's starred style, if they have one
-        if caption && !reused {
-            if let Some(st) = crate::capstyles::for_new(&self.caption_styles) {
-                crate::capstyles::apply_to_clip(&mut c, st, t);
+        // a caption goes on the caption track in use when there's room there, else wherever
+        // there's room
+        let home = if caption { self.caption_track_index() } else { None };
+        match home.filter(|&ti| !self.project.tracks[ti].locked && self.project.tracks[ti].clips.iter().all(|o| !crate::model::overlaps(&c, o))) {
+            Some(ti) => {
+                self.project.tracks[ti].clips.push(c);
+                self.project.tracks[ti].clips.sort_by(|a, b| a.start.total_cmp(&b.start));
+            }
+            None => {
+                self.project.place_free(TrackKind::Text, c);
             }
         }
-        self.project.place_free(TrackKind::Text, c);
+        if caption {
+            // the look of the captions on the track it landed on (each track keeps its own),
+            // otherwise the person's starred style, if they have one
+            let mate = self.project.caption_mates(id).into_iter().map(|(ti, ci)| &self.project.tracks[ti].clips[ci]).find(|o| o.id != id).cloned();
+            let star = crate::capstyles::for_new(&self.caption_styles).cloned();
+            let share = self.project.captions_share_style;
+            if let Some(n) = self.project.clip_mut(id) {
+                match (mate, star) {
+                    (Some(o), _) if share => {
+                        if let (Some(s), Some(os)) = (n.text.as_mut(), o.text.as_ref()) {
+                            s.copy_look(os);
+                        }
+                        n.transform = o.transform;
+                    }
+                    (_, Some(st)) => crate::capstyles::apply_to_clip(n, &st, t),
+                    _ => {}
+                }
+            }
+        }
         self.selection = Selection::Clip(id);
     }
 
@@ -1947,7 +1971,10 @@ impl App {
     /// `add_captions`, on a new caption track of their own when `own_track` is set (captions
     /// that overlap each other still spill onto further tracks).
     fn add_captions_to(&mut self, mut cues: Vec<(f64, f64, String, Vec<[i32; 2]>, Vec<String>)>, reuse_look: bool, own_track: bool) {
-        let look = self.project.captions().first().map(|&(ti, ci)| self.project.tracks[ti].clips[ci].clone());
+        // a track of their own starts with its own settings; otherwise the look of the caption
+        // track in use (each caption track keeps its own)
+        let home = if own_track { None } else { self.caption_track_index() };
+        let look = home.and_then(|ti| self.project.captions_on(ti).first().map(|&(ti, ci)| self.project.tracks[ti].clips[ci].clone()));
         // every caption at least CAPTION_MIN_SHOWN, whatever made it (the person's rule)
         cues.sort_by(|a, b| a.0.total_cmp(&b.0));
         let fixed = crate::model::readable_cues(&cues.iter().map(|c| (c.0, c.1)).collect::<Vec<_>>());
@@ -2063,10 +2090,82 @@ impl App {
         }
     }
 
+    /// The caption track the Captions tab works on: the selected caption's track, else the one
+    /// picked there, else the first one with captions.
+    pub fn caption_track_index(&mut self) -> Option<usize> {
+        let tracks = self.project.caption_tracks();
+        if let Selection::Clip(id) = self.selection {
+            if let Some((ti, _)) = self.project.find_clip(id).filter(|&(ti, ci)| tracks.contains(&ti) && self.project.tracks[ti].clips[ci].text.as_ref().map(|s| s.kind == TextKind::Caption).unwrap_or(false)) {
+                self.caption_track = Some(self.project.tracks[ti].id);
+                return Some(ti);
+            }
+        }
+        let picked = self.caption_track.and_then(|id| self.project.tracks.iter().position(|t| t.id == id)).filter(|ti| tracks.contains(ti));
+        picked.or_else(|| tracks.first().copied())
+    }
+
+    /// Translate the captions on one track into `lang`, onto a new caption track.
+    pub fn start_translate(&mut self, ti: usize, lang: &str) {
+        if self.translate_job.is_some() {
+            return;
+        }
+        let caps = self.project.captions_on(ti);
+        let (ids, texts): (Vec<u64>, Vec<String>) = caps.iter().map(|&(t, c)| {
+            let c = &self.project.tracks[t].clips[c];
+            (c.id, c.text.as_ref().map(|s| s.content.clone()).unwrap_or_default())
+        }).unzip();
+        if ids.is_empty() {
+            self.notify("There are no captions on this track to translate");
+            return;
+        }
+        self.translate_job = Some((crate::translate::start(texts, lang.to_string()), ids, lang.to_string()));
+    }
+
+    /// Pick up a finished translation: a new caption track with the same times and look.
+    fn poll_translate(&mut self, ctx: &egui::Context) {
+        let Some((job, _, _)) = &self.translate_job else { return };
+        ctx.request_repaint_after(std::time::Duration::from_millis(200));
+        let done = job.lock().unwrap_or_else(|e| e.into_inner()).done.take();
+        let Some(r) = done else { return };
+        let Some((_, ids, lang)) = self.translate_job.take() else { return };
+        match r {
+            Ok(words) => {
+                let clips = crate::model::translated_clips(&mut self.project, &ids, &words, &lang);
+                if clips.is_empty() {
+                    self.notify("The captions were removed before the translation came back");
+                    return;
+                }
+                let n = clips.len();
+                let first = clips[0].id;
+                // the track it came from is hidden, so one language shows at a time; its eye
+                // button on the timeline shows it again
+                let from = self.project.find_clip(ids[0]).map(|(ti, _)| self.project.tracks[ti].id);
+                let tid = self.project.add_track_of(TrackKind::Text, clips);
+                let from_name = from.and_then(|id| self.project.tracks.iter().position(|t| t.id == id)).map(|ti| {
+                    self.project.tracks[ti].hidden = true;
+                    self.project.caption_track_name(ti)
+                });
+                self.caption_track = Some(tid);
+                self.selection = Selection::Clip(first);
+                let lang_name = crate::translate::lang_name(&lang);
+                match from_name {
+                    Some(f) => self.notify(format!("{n} captions translated into {lang_name} on a new track; {f} is hidden (its eye on the timeline shows it again)")),
+                    None => self.notify(format!("{n} captions translated into {lang_name} on a new track")),
+                }
+            }
+            Err(e) if e == "Stopped" => self.notify("Translation stopped"),
+            Err(e) => self.notify(e),
+        }
+    }
+
     pub fn export_srt(&mut self) {
-        let cues: Vec<crate::srt::Cue> = self
-            .project
-            .captions()
+        let track = self.caption_track_index();
+        let caps = match track {
+            Some(ti) => self.project.captions_on(ti),
+            None => vec![],
+        };
+        let lang = track.and_then(|ti| self.project.tracks[ti].clips.iter().find_map(|c| c.text.as_ref().and_then(|s| s.lang.clone())));
+        let cues: Vec<crate::srt::Cue> = caps
             .iter()
             .map(|&(ti, ci)| {
                 let c = &self.project.tracks[ti].clips[ci];
@@ -2077,7 +2176,10 @@ impl App {
             self.notify("There are no captions yet");
             return;
         }
-        if let Some(p) = rfd::FileDialog::new().add_filter("Captions", &["srt"]).set_file_name(format!("{}.srt", self.project.name)).save_file() {
+        if let Some(p) = rfd::FileDialog::new().add_filter("Captions", &["srt"]).set_file_name(match &lang {
+            Some(l) => format!("{}.{l}.srt", self.project.name),
+            None => format!("{}.srt", self.project.name),
+        }).save_file() {
             match std::fs::write(&p, crate::srt::write(&cues)) {
                 Ok(()) => self.notify("Captions saved"),
                 Err(e) => self.notify(format!("Couldn't save: {e}")),
@@ -2878,7 +2980,7 @@ impl App {
                     keyed = !c.keyframes.is_empty();
                 }
                 if is_caption && share && !keyed {
-                    for (ti, ci) in self.project.captions() {
+                    for (ti, ci) in self.project.caption_mates(g.clip_id) {
                         let c = &mut self.project.tracks[ti].clips[ci];
                         if c.keyframes.is_empty() {
                             c.transform = tf;
@@ -3070,6 +3172,7 @@ impl App {
         }
 
         self.poll_speech(ctx);
+        self.poll_translate(ctx);
         self.shortcuts(ctx);
         self.top_bar(ctx);
         // the four panels live in a dock: drag a tab to move its panel

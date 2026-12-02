@@ -1364,6 +1364,10 @@ pub struct TextStyle {
     /// Letter case shown (Tt, TT, tt); the typed text is kept as it is.
     #[serde(default)]
     pub case: TextCase,
+    /// The language the words were translated into (a code such as "es"), for captions made by
+    /// translating another track; None for words as typed or heard.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub lang: Option<String>,
 }
 
 impl TextStyle {
@@ -1416,6 +1420,7 @@ impl TextStyle {
             word_times: vec![],
             word_texts: vec![],
             case: TextCase::None,
+            lang: None,
         }
     }
     /// The words as shown, in the chosen letter case.
@@ -1475,11 +1480,13 @@ impl TextStyle {
         let times = std::mem::take(&mut self.word_times);
         let texts = std::mem::take(&mut self.word_texts);
         let kind = self.kind;
+        let lang = self.lang.take();
         *self = o.clone();
         self.content = content;
         self.word_times = times;
         self.word_texts = texts;
         self.kind = kind;
+        self.lang = lang;
     }
 }
 
@@ -1747,6 +1754,27 @@ pub struct ProjectCover {
 /// (DraftQuery::is_segment_overlap_in_target_track 0x1810ac450 skips durations below 1 µs).
 pub fn overlaps(a: &Clip, b: &Clip) -> bool {
     a.duration > 0.0 && b.duration > 0.0 && a.start < b.end() - CLASH_EPS && b.start < a.end() - CLASH_EPS
+}
+
+/// Captions translated from others: each a copy of its source caption (times, look, place and
+/// motion) with new ids, the translated words and the language noted; the heard word times
+/// are left behind, since they belong to the other language's words. Sources gone meanwhile
+/// are skipped.
+pub fn translated_clips(p: &mut Project, ids: &[u64], words: &[String], lang: &str) -> Vec<Clip> {
+    let mut out = vec![];
+    for (&id, w) in ids.iter().zip(words) {
+        let Some(mut c) = p.clip(id).cloned() else { continue };
+        c.id = p.new_id();
+        c.group = None;
+        if let Some(s) = c.text.as_mut() {
+            s.content = w.clone();
+            s.word_times.clear();
+            s.word_texts.clear();
+            s.lang = Some(lang.to_string());
+        }
+        out.push(c);
+    }
+    out
 }
 
 /// Time (seconds) two clips may share before they count as covering each other: rounding only.
@@ -2204,8 +2232,39 @@ impl Project {
     /// "upper"/"lower"/"mixed"/"none" for the draft's caption page (CaptionCapital::IsCapitalEnabled
     /// 0x1827f2210 and SetCaptionInfoCapital 0x1827f2650 take the Draft), so changing it on one
     /// caption changes every caption, even with "Same style for all" off.
-    pub fn set_caption_case(&mut self, case: TextCase) {
-        for (ti, ci) in self.captions() {
+    /// The captions on one track, in time order.
+    pub fn captions_on(&self, ti: usize) -> Vec<(usize, usize)> {
+        self.captions().into_iter().filter(|c| c.0 == ti).collect()
+    }
+
+    /// The captions that share a style with this clip when `captions_share_style` is on: the
+    /// ones on its own track (each caption track keeps its own settings, the person's rule).
+    pub fn caption_mates(&self, id: u64) -> Vec<(usize, usize)> {
+        self.find_clip(id).map(|(ti, _)| self.captions_on(ti)).unwrap_or_default()
+    }
+
+    /// A caption track's name for lists: "Captions 1", "Captions 2"... counted among the text
+    /// tracks that hold captions, with the language it was translated into when it was.
+    pub fn caption_track_name(&self, ti: usize) -> String {
+        let n = self.caption_tracks().iter().position(|&t| t == ti).map(|i| i + 1).unwrap_or(0);
+        let lang = self.tracks.get(ti).and_then(|t| t.clips.iter().find_map(|c| c.text.as_ref().and_then(|s| s.lang.clone())));
+        match lang {
+            Some(l) => format!("Captions {n} ({})", crate::translate::lang_name(&l)),
+            None => format!("Captions {n}"),
+        }
+    }
+
+    /// The text tracks that hold captions, bottom first.
+    pub fn caption_tracks(&self) -> Vec<usize> {
+        let mut v: Vec<usize> = self.captions().into_iter().map(|c| c.0).collect();
+        v.sort();
+        v.dedup();
+        v
+    }
+
+    /// The letter case for the captions on one track.
+    pub fn set_caption_case_on(&mut self, track: usize, case: TextCase) {
+        for (ti, ci) in self.captions_on(track) {
             if let Some(s) = &mut self.tracks[ti].clips[ci].text {
                 s.case = case;
             }
@@ -2786,9 +2845,36 @@ mod case_tests {
             c.text = Some(TextStyle::new(words, kind));
             p.tracks[ti].clips.push(c);
         }
-        p.set_caption_case(TextCase::Upper);
+        // a second caption track keeps its own case
+        let id2 = p.new_id();
+        let mut other = Clip::new(200, None, 0.0, 2.0);
+        other.text = Some(TextStyle::new("uno", TextKind::Caption));
+        p.tracks.push(Track { id: id2, kind: TrackKind::Text, clips: vec![other], muted: false, hidden: false, locked: false });
+        let t2 = p.tracks.len() - 1;
+        p.set_caption_case_on(ti, TextCase::Upper);
         let cases: Vec<_> = p.tracks[ti].clips.iter().map(|c| c.text.as_ref().unwrap().case).collect();
         assert_eq!(cases, vec![TextCase::Upper, TextCase::Upper, TextCase::None]);
+        assert_eq!(p.tracks[t2].clips[0].text.as_ref().unwrap().case, TextCase::None);
+        // the captions sharing a style are the ones on the same track
+        assert_eq!(p.caption_mates(100).len(), 2);
+        assert_eq!(p.caption_mates(200), vec![(t2, 0)]);
+        assert_eq!(p.caption_tracks(), vec![ti, t2]);
+        assert_eq!(p.caption_track_name(t2), "Captions 2");
+        // translated: same times and look, new words, the language noted, no heard times
+        p.tracks[ti].clips[0].text.as_mut().unwrap().word_times = vec![[0, 500]];
+        let tr = translated_clips(&mut p, &[100, 101, 999], &["UNO".into(), "DOS".into(), "x".into()], "es");
+        assert_eq!(tr.len(), 2);
+        assert_eq!(tr[1].start, 2.0);
+        let s = tr[0].text.as_ref().unwrap();
+        assert_eq!((s.content.as_str(), s.lang.as_deref(), s.word_times.len(), s.case), ("UNO", Some("es"), 0, TextCase::Upper));
+        assert!(tr[0].id != 100 && tr[0].id != tr[1].id);
+        let t3 = p.add_track_of(TrackKind::Text, tr);
+        let t3 = p.tracks.iter().position(|t| t.id == t3).unwrap();
+        assert_eq!(p.caption_track_name(t3), "Captions 3 (Spanish)");
+        // copying a look over a translated caption keeps its language
+        let mut s2 = p.tracks[t3].clips[0].text.clone().unwrap();
+        s2.copy_look(&TextStyle::new("", TextKind::Caption));
+        assert_eq!(s2.lang.as_deref(), Some("es"));
     }
 
     #[test]

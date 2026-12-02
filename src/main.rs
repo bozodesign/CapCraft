@@ -23,6 +23,7 @@ mod render;
 mod speech;
 mod srt;
 mod thai;
+mod translate;
 mod theme;
 mod voice;
 mod voicelib;

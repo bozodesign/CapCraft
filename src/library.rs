@@ -706,8 +706,82 @@ impl App {
                 });
             }
         }
+        // which caption track this tab works on, when there are several
+        let tracks = self.project.caption_tracks();
+        let cti = self.caption_track_index();
+        if tracks.len() > 1 {
+            ui.horizontal(|ui| {
+                let shown = cti.map(|ti| self.project.caption_track_name(ti)).unwrap_or_default();
+                let mut pick = None;
+                egui::ComboBox::from_id_salt("cap_track").selected_text(shown).width(170.0).show_ui(ui, |ui| {
+                    for &ti in &tracks {
+                        let name = self.project.caption_track_name(ti);
+                        let name = if self.project.tracks[ti].hidden { format!("{name} · hidden") } else { name };
+                        if ui.selectable_label(cti == Some(ti), name).clicked() {
+                            pick = Some(ti);
+                        }
+                    }
+                })
+                .response
+                .on_hover_text("The caption track shown here. Each caption track keeps its own style and position.");
+                if let Some(ti) = pick {
+                    self.caption_track = Some(self.project.tracks[ti].id);
+                    self.selection = self.project.captions_on(ti).first().map(|&(t, c)| Selection::Clip(self.project.tracks[t].clips[c].id)).unwrap_or(Selection::None);
+                }
+                if let Some(ti) = cti {
+                    let hidden = self.project.tracks[ti].hidden;
+                    if icon_button_on(ui, true, !hidden, "👁", if hidden { "Show this caption track in the video" } else { "Hide this caption track from the video" }).clicked() {
+                        self.project.tracks[ti].hidden = !hidden;
+                    }
+                }
+            });
+        }
+        // translate the track into another language, onto a new caption track
+        let tjob = self.translate_job.as_ref().map(|(j, _, l)| {
+            let g = j.lock().unwrap_or_else(|e| e.into_inner());
+            (g.stage.clone(), g.progress, l.clone())
+        });
+        match tjob {
+            Some((stage, prog, _)) => {
+                egui::Frame::new().fill(BG2).corner_radius(6.0).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
+                    ui.horizontal(|ui| {
+                        ui.add(egui::Spinner::new().size(14.0).color(ACCENT));
+                        ui.label(egui::RichText::new(stage).strong());
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if ui.small_button("Stop").clicked() {
+                                if let Some((j, _, _)) = &self.translate_job {
+                                    j.lock().unwrap_or_else(|e| e.into_inner()).cancel = true;
+                                }
+                            }
+                        });
+                    });
+                    ui.add(egui::ProgressBar::new(prog).desired_height(6.0).fill(ACCENT));
+                });
+            }
+            None => {
+                ui.horizontal(|ui| {
+                    ui.label(egui::RichText::new("Translate").color(MUTED));
+                    egui::ComboBox::from_id_salt("tr_lang").selected_text(crate::translate::lang_name(&self.translate_lang)).width(110.0).show_ui(ui, |ui| {
+                        for (code, name) in crate::translate::LANGS {
+                            ui.selectable_value(&mut self.translate_lang, code.to_string(), name);
+                        }
+                    });
+                    let lang = crate::translate::lang_name(&self.translate_lang);
+                    let ok = cti.is_some();
+                    let tip = format!("Translate these captions into {lang} on a new caption track, with the same times and style. The words are sent online to Google Translate; nothing else is.");
+                    let b = icon_button_on(ui, ok, false, "🌐", &tip);
+                    let b = if ok { b } else { b.on_disabled_hover_text("Add captions first") };
+                    if b.clicked() {
+                        if let Some(ti) = cti {
+                            let code = self.translate_lang.clone();
+                            self.start_translate(ti, &code);
+                        }
+                    }
+                });
+            }
+        }
         ui.horizontal(|ui| {
-            ui.checkbox(&mut self.project.captions_share_style, "Same style for all").on_hover_text("Style and position apply to all captions");
+            ui.checkbox(&mut self.project.captions_share_style, "Same style per track").on_hover_text("Style and position go to every caption on the same track. Each caption track keeps its own settings.");
             // a saved style put on every caption at once
             let mut pick = None;
             ui.add_enabled_ui(!self.caption_styles.is_empty(), |ui| {
@@ -720,14 +794,14 @@ impl App {
                     }
                 })
                 .response
-                .on_hover_text("Put one of your saved caption styles on every caption")
+                .on_hover_text("Put one of your saved caption styles on every caption of this track")
                 .on_disabled_hover_text("Save a caption style first: select a caption, then the 💾 under My styles in its Text panel");
             });
             if let Some(i) = pick {
                 let st = self.caption_styles[i].clone();
                 let t = self.playhead;
                 let mut n = 0;
-                for (ti, ci) in self.project.captions() {
+                for (ti, ci) in cti.map(|ti| self.project.captions_on(ti)).unwrap_or_default() {
                     let c = &mut self.project.tracks[ti].clips[ci];
                     if c.text.is_some() {
                         crate::capstyles::apply_to_clip(c, &st, t);
@@ -737,7 +811,7 @@ impl App {
                 self.notify(format!("\"{}\" put on {n} captions", st.name));
             }
         });
-        let caps = self.project.captions();
+        let caps = cti.map(|ti| self.project.captions_on(ti)).unwrap_or_default();
         Self::section(ui, &format!("Captions ({})", caps.len()));
         // find, and find & replace (the original's caption search and its Replace all)
         let qid = egui::Id::new("cap_search");
@@ -808,7 +882,7 @@ impl App {
             }
             hint(
                 ui,
-                "Auto captions, type them, or import a subtitle file (.srt, .ass, .lrc, .txt), or drag one onto the window (each one gets its own new track). Words keep the times they were said, for word-by-word display.\n\nIn the list: Enter splits a caption at the cursor, Shift+Enter starts a new line, Backspace at the start joins it to the one before, Delete at the end joins the next one, ↑ ↓ move between captions.\n\nTranslating, two-language captions and keyword highlight use the original's online service, so they aren't here.",
+                "Auto captions, type them, or import a subtitle file (.srt, .ass, .lrc, .txt), or drag one onto the window (each one gets its own new track). Words keep the times they were said, for word-by-word display.\n\nIn the list: Enter splits a caption at the cursor, Shift+Enter starts a new line, Backspace at the start joins it to the one before, Delete at the end joins the next one, ↑ ↓ move between captions.\n\nTranslate makes a new caption track in another language (Spanish first) from the one shown, with the same times and style; the track it came from is hidden so one language shows at a time. Each caption track keeps its own style and position.\n\nKeyword highlight uses the original's online service, so it isn't here.",
             );
         });
         let hits_now = hits.clone();

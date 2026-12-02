@@ -664,7 +664,7 @@ impl App {
                 cm.set_transform_at(t.clamp(c.start, c.end()), tf, fps);
             }
             if is_caption && share && c.keyframes.is_empty() {
-                for (ti, ci) in self.project.captions() {
+                for (ti, ci) in self.project.caption_mates(id) {
                     let o = &mut self.project.tracks[ti].clips[ci];
                     if o.keyframes.is_empty() {
                         o.transform = tf;
@@ -1240,7 +1240,7 @@ impl App {
             a != before
         };
         if look_changed && share && after.kind == TextKind::Caption {
-            for (ti, ci) in self.project.captions() {
+            for (ti, ci) in self.project.caption_mates(id) {
                 let c = &mut self.project.tracks[ti].clips[ci];
                 if c.id != id {
                     if let Some(s) = &mut c.text {
@@ -1250,13 +1250,15 @@ impl App {
             }
         }
         if after.case != before.case && after.kind == TextKind::Caption {
-            self.project.set_caption_case(after.case);
+            if let Some((ti, _)) = self.project.find_clip(id) {
+                self.project.set_caption_case_on(ti, after.case);
+            }
         }
         // a picked style's place goes on this caption, and on every caption when they share
         // one style; captions that move keep their motion, shifted to the saved place
         if let Some(st) = placed {
             if share && after.kind == TextKind::Caption {
-                for (ti, ci) in self.project.captions() {
+                for (ti, ci) in self.project.caption_mates(id) {
                     crate::capstyles::apply_to_clip(&mut self.project.tracks[ti].clips[ci], &st, playhead);
                 }
             } else if let Some(c) = self.project.clip_mut(id) {
@@ -1265,7 +1267,8 @@ impl App {
         }
         if after.kind == TextKind::Caption {
             ui.add_space(4.0);
-            ui.checkbox(&mut self.project.captions_share_style, "Apply style to all captions");
+            ui.checkbox(&mut self.project.captions_share_style, "Same style for the whole track")
+                .on_hover_text("Style and position go to every caption on this caption's track. Each caption track keeps its own settings.");
         }
         let _ = Color32::WHITE;
     }
@@ -1290,7 +1293,7 @@ impl App {
         anim_combo(ui, "tloop", "Animation", &mut s.anim_loop, &TextAnim::LOOP, TextAnim::name);
         let after = s.clone();
         if after != before && share && after.kind == TextKind::Caption {
-            for (ti, ci) in self.project.captions() {
+            for (ti, ci) in self.project.caption_mates(id) {
                 let c = &mut self.project.tracks[ti].clips[ci];
                 if c.id != id {
                     if let Some(s) = &mut c.text {

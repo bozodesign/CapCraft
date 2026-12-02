@@ -60,6 +60,7 @@ pub fn look_of(s: &TextStyle) -> TextStyle {
     l.content.clear();
     l.word_times.clear();
     l.word_texts.clear();
+    l.lang = None;
     l.kind = TextKind::Caption;
     l
 }
