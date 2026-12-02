@@ -480,6 +480,10 @@ impl App {
                 app.layouts.avatar_path = a;
             }
             app.show_settings = std::env::var_os("CUTSTUDIO_SHOT_SETTINGS").is_some();
+            // a picture of the drafts to import (read only)
+            if std::env::var_os("CUTSTUDIO_SHOT_DRAFTS").is_some() {
+                app.open_drafts();
+            }
             app.voice.open = std::env::var_os("CUTSTUDIO_SHOT_VOICE").is_some();
             if let Some(v) = std::env::var_os("CUTSTUDIO_SHOT_LIBRARY") {
                 app.open_voice_library(if v == "person" { Some(0) } else { None });

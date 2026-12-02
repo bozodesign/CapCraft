@@ -27,6 +27,8 @@ pub struct DraftEntry {
     pub modified: u64,
     /// Length (seconds).
     pub duration: f64,
+    /// The picture the editor made of it (draft_meta_info's draft_cover, draft_cover.jpg).
+    pub cover: Option<PathBuf>,
 }
 
 /// What an import brought over and what it left behind.
@@ -76,7 +78,8 @@ pub fn list(folder: Option<&Path>) -> Vec<DraftEntry> {
         let name = meta["draft_name"].as_str().filter(|s| !s.trim().is_empty()).map(str::to_string).unwrap_or_else(|| d.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default());
         let modified = meta["tm_draft_modified"].as_u64().map(|us| us / 1_000_000).or_else(|| std::fs::metadata(d.join("draft_content.json")).and_then(|m| m.modified()).ok().and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok()).map(|x| x.as_secs())).unwrap_or(0);
         let duration = meta["tm_duration"].as_f64().unwrap_or(0.0) / US;
-        v.push(DraftEntry { dir: d, name, modified, duration });
+        let cover = Some(d.join(meta["draft_cover"].as_str().filter(|c| !c.is_empty() && !c.contains(['/', '\\'])).unwrap_or("draft_cover.jpg"))).filter(|c| c.is_file());
+        v.push(DraftEntry { dir: d, name, modified, duration, cover });
     }
     v.sort_by(|a, b| b.modified.cmp(&a.modified));
     v
@@ -223,6 +226,32 @@ pub fn heard_words(w: &Value) -> (Vec<[i32; 2]>, Vec<String>) {
     (times, texts)
 }
 
+/// Heard word times made to fit their clip (`start_ms`, `dur_ms` on the timeline). The original
+/// marks a single word's times as counting from the clip or from the video's start
+/// (RecognizedSubtitleWordParam's is_relative_time, from_json videoeditor.dll 0x1800ed890);
+/// the list a draft saves has no such mark and counts from the clip (17 of the 19 heard captions
+/// in the person's drafts fit that way). Times that only fit counted from the video's start
+/// are moved to the clip; words past a trimmed clip's end are cut to it, and ones wholly
+/// past it go with their words.
+pub fn fit_words(times: &mut Vec<[i32; 2]>, texts: &mut Vec<String>, start_ms: i32, dur_ms: i32) {
+    let last = times.iter().map(|t| t[1]).max().unwrap_or(0);
+    let first = times.iter().map(|t| t[0]).min().unwrap_or(0);
+    if start_ms > 0 && last > dur_ms + 1 && first >= start_ms - 1 && last <= start_ms + dur_ms + 1 {
+        for t in times.iter_mut() {
+            *t = [t[0] - start_ms, t[1] - start_ms];
+        }
+    }
+    let keep: Vec<bool> = times.iter().map(|t| t[0] < dur_ms).collect();
+    let mut k = keep.iter();
+    times.retain(|_| *k.next().unwrap_or(&true));
+    let mut k = keep.iter();
+    texts.retain(|_| *k.next().unwrap_or(&true));
+    for t in times.iter_mut() {
+        t[0] = t[0].max(0);
+        t[1] = t[1].clamp(t[0], dur_ms);
+    }
+}
+
 /// Words with any <tags> taken out (older drafts' text).
 fn strip_tags(s: &str) -> String {
     let mut out = String::new();
@@ -350,7 +379,10 @@ pub fn from_json(j: &Value, name: &str, probe: &dyn Fn(u64, &Path) -> Option<Med
             let mut c = Clip::new(id, None, start, dur);
             match (kind, group) {
                 (TrackKind::Text, "texts") => {
-                    c.text = Some(text_style(m));
+                    let mut st = text_style(m);
+                    let (a, d) = ((f(&tr["start"]) / 1000.0).round() as i32, (f(&tr["duration"]) / 1000.0).round() as i32);
+                    fit_words(&mut st.word_times, &mut st.word_texts, a, d);
+                    c.text = Some(st);
                     rep.texts += 1;
                 }
                 // a text template's words live in an ordinary text it points to: they come over
@@ -521,6 +553,16 @@ mod tests {
         assert!(heard_words(&json!({"start_time": [0], "end_time": [], "text": ["x"]})).1.is_empty());
         let heard = text_style(&json!({"type": "subtitle", "content": "{\"text\":\"are you\"}", "words": {"start_time": [0, 320, 320], "end_time": [320, 320, 900], "text": ["are", " ", "you"]}}));
         assert!(heard.heard() && heard.word_texts.len() == 2);
+        // times from the clip stay; past a trimmed end they're cut; from the video's start, moved
+        let (mut t, mut w) = (vec![[0, 300], [300, 900], [950, 1200]], vec!["a".to_string(), "b".into(), "c".into()]);
+        fit_words(&mut t, &mut w, 5000, 1000);
+        assert_eq!((t, w.len()), (vec![[0, 300], [300, 900], [950, 1000]], 3));
+        let (mut t, mut w) = (vec![[0, 300], [1100, 1200]], vec!["a".to_string(), "gone".into()]);
+        fit_words(&mut t, &mut w, 5000, 1000);
+        assert_eq!((t, w), (vec![[0, 300]], vec!["a".to_string()]));
+        let (mut t, mut w) = (vec![[5000, 5400], [5400, 5900]], vec!["a".to_string(), "b".into()]);
+        fit_words(&mut t, &mut w, 5000, 1000);
+        assert_eq!(t, vec![[0, 400], [400, 900]]);
         // a text the template upgrade made: font_size 0 and no styles keeps a size you can see
         let t = text_style(&json!({"type": "text", "content": "plain words", "font_size": 0}));
         assert_eq!((t.content.as_str(), t.size), ("plain words", crate::model::CAPTION_SIZE_DEFAULT));
@@ -536,13 +578,23 @@ use std::sync::{mpsc, Arc, Mutex};
 pub struct DraftJob {
     pub result: Arc<Mutex<Option<Result<(Project, Report), String>>>>,
     pub name: String,
+    /// The draft's picture, kept as the new project's cover.
+    pub cover: Option<PathBuf>,
     pub reply: Option<mpsc::Sender<Result<String, String>>>,
 }
 
 /// The list of drafts to choose from.
 pub struct DraftsWindow {
     pub list: Vec<DraftEntry>,
+    /// Each draft's picture, once loaded (None: it couldn't be read).
+    pub thumbs: HashMap<PathBuf, Option<egui::TextureHandle>>,
 }
+
+/// A draft's picture in the list (16:9, CapCraft's own size).
+pub const THUMB_W: f32 = 112.0;
+pub const THUMB_H: f32 = 63.0;
+/// Pictures read per frame, so a long list opens smoothly.
+pub const THUMBS_PER_FRAME: usize = 4;
 
 /// Days ago, as a short note.
 pub fn ago(secs: u64) -> String {
@@ -570,7 +622,7 @@ impl App {
             let out = read(&dir, &name, &|id, p| crate::media::probe(id, p).ok());
             *r2.lock().unwrap_or_else(|e| e.into_inner()) = Some(out);
         });
-        self.draft_job = Some(DraftJob { result, name: e.name.clone(), reply });
+        self.draft_job = Some(DraftJob { result, name: e.name.clone(), cover: e.cover.clone(), reply });
     }
 
     /// Open a finished import as a new CapCraft project.
@@ -578,7 +630,7 @@ impl App {
         let Some(job) = &self.draft_job else { return };
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
         let Some(r) = job.result.lock().unwrap_or_else(|e| e.into_inner()).take() else { return };
-        let Some(DraftJob { name, reply, .. }) = self.draft_job.take() else { return };
+        let Some(DraftJob { name, reply, cover, .. }) = self.draft_job.take() else { return };
         let out = r.and_then(|(p, rep)| {
             if !self.home {
                 self.save_now(true);
@@ -588,6 +640,12 @@ impl App {
             let path = dir.join(crate::projects::PROJECT_FILE);
             let json = serde_json::to_string(&p).map_err(|e| e.to_string())?;
             std::fs::write(&path, json).map_err(|e| format!("Couldn't save the project: {e}"))?;
+            // the draft's picture is the new project's cover on the projects screen at once
+            if let Some(c) = &cover {
+                if let Ok(img) = image::open(c) {
+                    let _ = img.save(dir.join(crate::projects::COVER_FILE));
+                }
+            }
             self.open_project_file(ctx, &path);
             self.saved_rev = self.revision;
             self.home = false;
@@ -604,7 +662,23 @@ impl App {
 
     /// The window listing the drafts to bring in.
     pub fn drafts_window(&mut self, ctx: &egui::Context) {
-        let Some(win) = &self.drafts else { return };
+        let Some(win) = &mut self.drafts else { return };
+        // the drafts' pictures, a few each frame
+        let mut loaded = 0;
+        for e in &win.list {
+            let Some(c) = &e.cover else { continue };
+            if win.thumbs.contains_key(c) || loaded >= THUMBS_PER_FRAME {
+                continue;
+            }
+            loaded += 1;
+            let img = crate::media::file_thumbnail(&c.to_string_lossy(), (THUMB_W * 2.0) as u32, (THUMB_H * 2.0) as u32);
+            let tex = img.map(|i| ctx.load_texture(format!("draft-thumb-{}", c.display()), i, egui::TextureOptions::LINEAR));
+            win.thumbs.insert(c.clone(), tex);
+        }
+        if loaded > 0 {
+            ctx.request_repaint();
+        }
+        let thumbs: HashMap<PathBuf, Option<egui::TextureHandle>> = win.thumbs.clone();
         let mut open = true;
         let mut pick: Option<DraftEntry> = None;
         let mut other = false;
@@ -613,7 +687,11 @@ impl App {
         egui::Window::new("Import a draft").collapsible(false).resizable(false).anchor(egui::Align2::CENTER_CENTER, egui::Vec2::ZERO).open(&mut open).show(ctx, |ui| {
             ui.set_width(440.0);
             ui.horizontal(|ui| {
-                ui.label(egui::RichText::new("Projects from the desktop editor's drafts folder. Each is copied into a new project; the draft itself isn't changed.").color(crate::theme::MUTED).size(11.5));
+                let w = ui.available_width() - 40.0;
+                ui.allocate_ui(egui::vec2(w, 32.0), |ui| {
+                    ui.set_max_width(w);
+                    ui.add(egui::Label::new(egui::RichText::new("Projects from the desktop editor's drafts folder. Each is copied into a new project; the draft itself isn't changed.").color(crate::theme::MUTED).size(11.5)).wrap());
+                });
                 ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                     if crate::theme::icon_button(ui, "📂", "Pick another drafts folder (or one draft's folder)").clicked() {
                         other = true;
@@ -633,9 +711,28 @@ impl App {
             }
             egui::ScrollArea::vertical().max_height(420.0).show(ui, |ui| {
                 for e in &list {
-                    let text = format!("{}    {}  ·  {}", e.name, crate::model::short_time(e.duration), ago(e.modified));
-                    let b = ui.add_enabled(busy.is_none(), egui::Button::new(text).frame(false).min_size(egui::vec2(ui.available_width(), 26.0)));
-                    if b.on_hover_text("Bring this draft in as a new project").clicked() {
+                    let (row, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), THUMB_H + 8.0), if busy.is_none() { egui::Sense::click() } else { egui::Sense::hover() });
+                    if !ui.is_rect_visible(row) {
+                        continue;
+                    }
+                    let p = ui.painter();
+                    if resp.hovered() {
+                        p.rect_filled(row, 6.0, crate::theme::BG3);
+                    }
+                    let pic = egui::Rect::from_min_size(row.min + egui::vec2(4.0, 4.0), egui::vec2(THUMB_W, THUMB_H));
+                    match e.cover.as_ref().and_then(|c| thumbs.get(c)).and_then(|t| t.as_ref()) {
+                        Some(t) => {
+                            p.image(t.id(), pic, egui::Rect::from_min_max(egui::pos2(0.0, 0.0), egui::pos2(1.0, 1.0)), egui::Color32::WHITE);
+                        }
+                        None => {
+                            p.rect_filled(pic, 4.0, crate::theme::BG2);
+                            p.text(pic.center(), egui::Align2::CENTER_CENTER, "▶", egui::FontId::proportional(18.0), crate::theme::MUTED);
+                        }
+                    }
+                    let x = pic.right() + 12.0;
+                    p.text(egui::pos2(x, row.center().y - 9.0), egui::Align2::LEFT_CENTER, &e.name, egui::FontId::proportional(14.0), crate::theme::TEXT);
+                    p.text(egui::pos2(x, row.center().y + 11.0), egui::Align2::LEFT_CENTER, format!("{}  ·  {}", crate::model::short_time(e.duration), ago(e.modified)), egui::FontId::proportional(11.5), crate::theme::MUTED);
+                    if resp.on_hover_text("Bring this draft in as a new project").clicked() {
                         pick = Some(e.clone());
                     }
                 }
@@ -644,7 +741,7 @@ impl App {
         if other {
             if let Some(d) = rfd::FileDialog::new().set_title("Drafts folder").pick_folder() {
                 let l = list_or_one(&d);
-                self.drafts = Some(DraftsWindow { list: l });
+                self.drafts = Some(DraftsWindow { list: l, thumbs: HashMap::new() });
             }
         }
         if let Some(e) = pick {
@@ -657,7 +754,7 @@ impl App {
 
     /// Show the drafts to bring in.
     pub fn open_drafts(&mut self) {
-        self.drafts = Some(DraftsWindow { list: list(None) });
+        self.drafts = Some(DraftsWindow { list: list(None), thumbs: HashMap::new() });
     }
 }
 
