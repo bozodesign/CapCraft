@@ -280,6 +280,13 @@ pub fn find_track(p: &Project, v: &Value, fallback: Option<usize>) -> Result<usi
     Err(format!("No track called \"{want}\" (see get_project for the tracks)"))
 }
 
+/// Why a track's clips can't be changed: it's locked, as the original's
+/// TextClipUtils::isTrackLock (videoeditor.dll 0x182659680, bit `TRACK_ATTR_LOCK`) keeps text
+/// on a locked track where it is. None when they can.
+pub fn locked_note(p: &Project, ti: usize) -> Option<String> {
+    (p.tracks[ti].attribute() & crate::model::TRACK_ATTR_LOCK != 0).then(|| format!("{} is locked: unlock it on the timeline first", track_name(p, ti)))
+}
+
 /// What a tool does in the window: an answer now, or later (a translation).
 pub enum Reply {
     Now(Result<String, String>),
@@ -343,7 +350,8 @@ impl App {
                     for (t, c) in caps {
                         let c = &self.project.tracks[t].clips[c];
                         let words = c.text.as_ref().map(|x| x.content.replace('\n', " / ")).unwrap_or_default();
-                        out += &format!("- id {} | {:.2}–{:.2} s | {}\n", c.id, c.start, c.end(), words);
+                        let from = c.text.as_ref().and_then(|x| x.from_text.as_ref()).map(|f| format!(" (translated from: {})", f.replace('\n', " / "))).unwrap_or_default();
+                        out += &format!("- id {} | {:.2}–{:.2} s | {}{}\n", c.id, c.start, c.end(), words, from);
                     }
                     out
                 })
@@ -373,6 +381,9 @@ impl App {
             }
             "edit_caption" => {
                 let id = a.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
+                if let Some(e) = self.project.find_clip(id).and_then(|(ti, _)| locked_note(&self.project, ti)) {
+                    return Reply::Now(Err(e));
+                }
                 match self.project.clip_mut(id).and_then(|c| c.text.as_mut()) {
                     Some(t) => {
                         // the heard times follow the words still there (TextStyle's word spans)
@@ -409,7 +420,7 @@ impl App {
                     None => Err(format!("No saved caption style called \"{}\" (see get_project)", s("style"))),
                     Some(st) => {
                         let fb = self.caption_track_index();
-                        find_track(&self.project, &a["track"], fb).map(|ti| {
+                        find_track(&self.project, &a["track"], fb).and_then(|ti| locked_note(&self.project, ti).map_or(Ok(ti), Err)).map(|ti| {
                             let t = self.playhead;
                             let caps = self.project.captions_on(ti);
                             for &(t2, c) in &caps {
@@ -467,7 +478,7 @@ impl App {
         let mut out = format!("Project \"{}\": {:.1} s, {}×{} at {} fps. Playhead at {:.2} s.\nTracks (bottom to top):\n", p.name, len, p.width, p.height, p.fps, self.playhead);
         for ti in 0..p.tracks.len() {
             let t = &p.tracks[ti];
-            out += &format!("- {} (id {}, {} clips{}{})", track_name(p, ti), t.id, t.clips.len(), if t.hidden { ", hidden" } else { "" }, if t.locked { ", locked" } else { "" });
+            out += &format!("- {} (id {}, {} clips{}{}{}, attribute {})", track_name(p, ti), t.id, t.clips.len(), if t.muted { ", sound off" } else { "" }, if t.hidden { ", hidden" } else { "" }, if t.locked { ", locked" } else { "" }, t.attribute());
             if p.caption_tracks().contains(&ti) {
                 let first = t.clips.iter().find_map(|c| c.text.as_ref().map(|s| s.content.replace('\n', " "))).unwrap_or_default();
                 out += &format!(": \"{}\"", first.chars().take(60).collect::<String>());

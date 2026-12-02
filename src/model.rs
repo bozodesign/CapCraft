@@ -1368,6 +1368,11 @@ pub struct TextStyle {
     /// translating another track; None for words as typed or heard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub lang: Option<String>,
+    /// For a translated caption, the words it was translated from, as the original keeps a
+    /// subtitle's plain words in "translate_original_text" (its project upgrade FUN_1813f0b50
+    /// fills it from "content" for every text whose type is "subtitle").
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from_text: Option<String>,
 }
 
 impl TextStyle {
@@ -1421,6 +1426,7 @@ impl TextStyle {
             word_texts: vec![],
             case: TextCase::None,
             lang: None,
+            from_text: None,
         }
     }
     /// The words as shown, in the chosen letter case.
@@ -1481,12 +1487,14 @@ impl TextStyle {
         let texts = std::mem::take(&mut self.word_texts);
         let kind = self.kind;
         let lang = self.lang.take();
+        let from_text = self.from_text.take();
         *self = o.clone();
         self.content = content;
         self.word_times = times;
         self.word_texts = texts;
         self.kind = kind;
         self.lang = lang;
+        self.from_text = from_text;
     }
 }
 
@@ -1675,6 +1683,23 @@ pub struct Track {
     pub locked: bool,
 }
 
+/// A track's switches as the original keeps them, one number of bits (Track::set_attribute
+/// videoeditor.dll 0x1806e7bf0, written only when it changes; every clip on the track carries
+/// the same number, which a project check puts right, FUN_1810d3270 flag 0x400): sound off
+/// (SegmentUtils::isHasAudio 0x18110c690 skips a track with bit 1) and locked
+/// (TextClipUtils::isTrackLock 0x182659680 reads bit 4). The hidden bit's value isn't named in
+/// the code read so far; 2, the bit between them, is our estimate.
+pub const TRACK_ATTR_MUTE: u32 = 1;
+pub const TRACK_ATTR_HIDE: u32 = 2;
+pub const TRACK_ATTR_LOCK: u32 = 4;
+
+impl Track {
+    /// The track's switches as the original's attribute number.
+    pub fn attribute(&self) -> u32 {
+        (if self.muted { TRACK_ATTR_MUTE } else { 0 }) | (if self.hidden { TRACK_ATTR_HIDE } else { 0 }) | (if self.locked { TRACK_ATTR_LOCK } else { 0 })
+    }
+}
+
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Eq, Debug)]
 pub enum Ratio {
     Original,
@@ -1767,6 +1792,8 @@ pub fn translated_clips(p: &mut Project, ids: &[u64], words: &[String], lang: &s
         c.id = p.new_id();
         c.group = None;
         if let Some(s) = c.text.as_mut() {
+            // the words it came from are kept beside the new ones (translate_original_text)
+            s.from_text = Some(s.content.clone());
             s.content = w.clone();
             s.word_times.clear();
             s.word_texts.clear();
@@ -2192,9 +2219,13 @@ impl Project {
 
     /// Place a clip on a track of `kind` at its start, using the first track
     /// where it doesn't overlap, or a new one.
+    /// A new clip on the first track of its kind with room, else on a new track above them. A
+    /// locked track never takes one: the original's find_target_track_index
+    /// (videoeditor.dll 0x181089200) skips a track whose attribute has the lock bit
+    /// (`TRACK_ATTR_LOCK`, tested at 0x1810894f5).
     pub fn place_free(&mut self, kind: TrackKind, clip: Clip) -> u64 {
         let id = clip.id;
-        for tr in self.tracks.iter_mut().filter(|t| t.kind == kind) {
+        for tr in self.tracks.iter_mut().filter(|t| t.kind == kind && t.attribute() & TRACK_ATTR_LOCK == 0) {
             let fits = tr.clips.iter().all(|o| clip.end() <= o.start + 1e-6 || clip.start >= o.end() - 1e-6);
             if fits {
                 tr.clips.push(clip);
@@ -2867,6 +2898,7 @@ mod case_tests {
         assert_eq!(tr[1].start, 2.0);
         let s = tr[0].text.as_ref().unwrap();
         assert_eq!((s.content.as_str(), s.lang.as_deref(), s.word_times.len(), s.case), ("UNO", Some("es"), 0, TextCase::Upper));
+        assert_eq!(s.from_text.as_deref(), Some("one"), "the words it came from stay beside it");
         assert!(tr[0].id != 100 && tr[0].id != tr[1].id);
         let t3 = p.add_track_of(TrackKind::Text, tr);
         let t3 = p.tracks.iter().position(|t| t.id == t3).unwrap();
@@ -2875,6 +2907,18 @@ mod case_tests {
         let mut s2 = p.tracks[t3].clips[0].text.clone().unwrap();
         s2.copy_look(&TextStyle::new("", TextKind::Caption));
         assert_eq!(s2.lang.as_deref(), Some("es"));
+        assert_eq!(s2.from_text.as_deref(), Some("one"));
+        // translated again, it keeps the words it was translated from this time
+        let es_id = p.tracks[t3].clips[0].id;
+        let again = translated_clips(&mut p, &[es_id], &["EINS".into()], "de");
+        assert_eq!(again[0].text.as_ref().unwrap().from_text.as_deref(), Some("UNO"));
+        // the switches as the original's attribute bits, and a locked track takes no new clip
+        p.tracks[ti].locked = true;
+        p.tracks[ti].muted = true;
+        assert_eq!(p.tracks[ti].attribute(), 5);
+        let free_at = Clip::new(900, None, 50.0, 1.0);
+        p.place_free(TrackKind::Text, free_at);
+        assert!(p.find_clip(900).map(|(t, _)| t) != Some(ti), "not on the locked track");
     }
 
     #[test]

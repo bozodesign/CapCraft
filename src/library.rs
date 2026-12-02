@@ -976,6 +976,10 @@ impl App {
                         if r.gained_focus() && act.is_none() {
                             act = Some(Act::Seek(id, c.start));
                         }
+                        // a translated caption shows the words it came from beneath it
+                        if let Some(f) = s.from_text.as_deref().filter(|f| !f.trim().is_empty()) {
+                            ui.label(egui::RichText::new(f.replace('\n', " / ")).color(MUTED).size(10.5)).on_hover_text("The words this caption was translated from");
+                        }
                     }
                 });
             ui.data_mut(|d| d.insert_temp(hid, fr.response.rect.height()));
