@@ -2837,6 +2837,10 @@ impl App {
             }
         }
         ui.horizontal(|ui| {
+            // the row is as tall as Play from the start, so the time, Start, Play and End all sit
+            // on one middle line (a row only grows as items come, and items already placed
+            // don't move down with it)
+            ui.set_min_height(TRANSPORT_PLAY.y);
             ui.label(egui::RichText::new(timecode(self.playhead, self.project.fps)).color(ACCENT).monospace());
             ui.label(egui::RichText::new(format!("/ {}", timecode(self.project.duration(), self.project.fps))).color(MUTED).monospace());
             let w = ui.available_width();
@@ -2848,8 +2852,7 @@ impl App {
                 self.seek(0.0);
             }
             ui.add_space(TRANSPORT_GAP);
-            let icon = if self.playing { "⏸" } else { "▶" };
-            if ui.add(egui::Button::new(egui::RichText::new(icon).size(20.0)).frame(false).min_size(TRANSPORT_PLAY)).on_hover_text("Play / pause (Space)").clicked() {
+            if play_button(ui, self.playing).on_hover_text("Play / pause (Space)").clicked() {
                 self.toggle_play();
             }
             ui.add_space(TRANSPORT_GAP);
@@ -3078,8 +3081,32 @@ const TRANSPORT_ICON: f32 = 12.0;
 /// (CapCraft's own, the person's request: their hand kept hitting the button beside Play).
 const TRANSPORT_GAP: f32 = 18.0;
 const TRANSPORT_PLAY: Vec2 = Vec2::new(36.0, 32.0);
+/// Play's icon size (the triangle's height), drawn on the same middle line as Start and End.
+const TRANSPORT_PLAY_ICON: f32 = 16.0;
+
+/// Play / pause: a triangle or two bars drawn by hand, centred in the button like Start's and
+/// End's (a font's ▶ sits on its own baseline, a little off the middle).
+fn play_button(ui: &mut egui::Ui, playing: bool) -> egui::Response {
+    let (rect, resp) = ui.allocate_exact_size(TRANSPORT_PLAY, egui::Sense::click());
+    let col = if resp.hovered() { Color32::WHITE } else { TEXT };
+    let c = rect.center();
+    let h = TRANSPORT_PLAY_ICON / 2.0;
+    if playing {
+        let bw = TRANSPORT_PLAY_ICON * 0.3;
+        for x in [c.x - h * 0.75, c.x + h * 0.75 - bw] {
+            ui.painter().rect_filled(Rect::from_min_size(Pos2::new(x, c.y - h), Vec2::new(bw, TRANSPORT_PLAY_ICON)), 1.0, col);
+        }
+    } else {
+        // the triangle's weight sits a little right of its box's middle, so it's moved back
+        let dx = h * 0.15;
+        ui.painter().add(egui::Shape::convex_polygon(vec![Pos2::new(c.x - h * 0.8 + dx, c.y - h), Pos2::new(c.x + h + dx, c.y), Pos2::new(c.x - h * 0.8 + dx, c.y + h)], col, Stroke::NONE));
+    }
+    resp
+}
+
 fn transport_button(ui: &mut egui::Ui, end: bool) -> egui::Response {
-    let (rect, resp) = ui.allocate_exact_size(Vec2::splat(TRANSPORT_BOX), egui::Sense::click());
+    // as tall as Play, so all three share one middle line
+    let (rect, resp) = ui.allocate_exact_size(Vec2::new(TRANSPORT_BOX, TRANSPORT_PLAY.y), egui::Sense::click());
     let col = if resp.hovered() { Color32::WHITE } else { TEXT };
     let c = rect.center();
     let h = TRANSPORT_ICON / 2.0;
