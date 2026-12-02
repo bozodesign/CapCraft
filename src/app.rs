@@ -187,7 +187,9 @@ pub struct App {
     /// Auto captions running in the background.
     pub speech_job: Option<Arc<Mutex<crate::speech::State>>>,
     /// A caption track being translated: the work, the captions it started from and the language.
-    pub translate_job: Option<(Arc<Mutex<crate::translate::State>>, Vec<u64>, String)>,
+    pub translate_job: Option<TranslateJob>,
+    /// Claude's remote control: tools passed on by `CapCraft.exe --mcp` (remote.rs).
+    pub remote: Option<crate::remote::Server>,
     /// The language picked for translating captions.
     pub translate_lang: String,
     /// The caption track the Captions tab shows (its track id).
@@ -279,6 +281,16 @@ impl Sources for PreviewSources<'_> {
 }
 
 pub const TEXT_PRESETS: [&str; 10] = ["Default text", "Bold outline", "Yellow pop", "Label box", "Neon", "Typewriter", "Big title", "Soft shadow", "Word highlight", "One word"];
+
+/// A caption track being translated: the work, the captions it started from, the language,
+/// whether the track it came from gets hidden, and who to tell when it's done (Claude).
+pub struct TranslateJob {
+    pub state: Arc<Mutex<crate::translate::State>>,
+    pub ids: Vec<u64>,
+    pub lang: String,
+    pub hide: bool,
+    pub reply: Option<std::sync::mpsc::Sender<Result<String, String>>>,
+}
 
 pub fn text_preset(i: usize) -> TextStyle {
     let mut s = TextStyle::new("Default text", TextKind::Title);
@@ -444,11 +456,17 @@ impl App {
             show_settings: false,
             speech_job: None,
             translate_job: None,
+            remote: None,
             translate_lang: crate::translate::LANG_DEFAULT.to_string(),
             caption_track: None,
             voice: crate::voice::Panel::default(),
             avatar_tex: None,
         };
+        // Claude's remote control; not for a picture of the window, which mustn't take over the
+        // open window's line
+        if app.screenshot.is_none() {
+            app.remote = crate::remote::start(cc.egui_ctx.clone());
+        }
         if app.screenshot.is_some() {
             // a screenshot run: picture a ready-made layout and phone feed when asked
             app.layouts.readonly = true;
@@ -1114,6 +1132,29 @@ impl App {
                 (Some(_), Some(_)) => ("Speech engine ready.".to_string(), MUTED),
                 (None, _) => ("The speech engine wasn't found (the whisper folder beside the program).".to_string(), Color32::from_rgb(240, 170, 80)),
                 (_, None) => ("No speech model found in whisper/models.".to_string(), Color32::from_rgb(240, 170, 80)),
+            };
+            ui.label(egui::RichText::new(txt).color(col).size(11.0));
+            ui.add_space(10.0);
+            ui.separator();
+            // Claude's remote control (remote.rs)
+            ui.horizontal(|ui| {
+                ui.label(egui::RichText::new("Claude").strong().size(14.0));
+                ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                    if theme::icon_button(ui, "📋", "Copy the command that connects Claude Code (run it once in a terminal)").clicked() {
+                        ctx.copy_text(crate::voice::claude_command());
+                        self.notify("Command copied: run it once in a terminal");
+                    }
+                    if theme::icon_button(ui, "🔗", "Add CapCraft to the Claude app on this computer (then quit Claude fully and open it again)").clicked() {
+                        match crate::remote::add_to_claude_desktop() {
+                            Ok(t) | Err(t) => self.notify(t),
+                        }
+                    }
+                });
+            });
+            ui.label(egui::RichText::new("Claude can run CapCraft for you when you ask in words: translate a caption track into another language and hide the original, show or hide tracks, change captions, put a saved style on a track, save .srt files.").color(MUTED).size(11.5));
+            let (txt, col) = match &self.remote {
+                Some(s) => (format!("Ready: Claude can reach this window (on this computer only, line {}).", s.port), MUTED),
+                None => ("Claude can't reach this window right now: open CapCraft again.".to_string(), Color32::from_rgb(240, 170, 80)),
             };
             ui.label(egui::RichText::new(txt).color(col).size(11.0));
         });
@@ -2104,10 +2145,15 @@ impl App {
         picked.or_else(|| tracks.first().copied())
     }
 
-    /// Translate the captions on one track into `lang`, onto a new caption track.
-    pub fn start_translate(&mut self, ti: usize, lang: &str) {
+    /// Translate the captions on one track into `lang`, onto a new caption track. With `hide`,
+    /// the track it came from is hidden so one language shows at a time. `reply` hears how it
+    /// went (Claude's remote control waits on it). False when nothing was started.
+    pub fn start_translate(&mut self, ti: usize, lang: &str, hide: bool, reply: Option<std::sync::mpsc::Sender<Result<String, String>>>) -> bool {
         if self.translate_job.is_some() {
-            return;
+            if let Some(r) = reply {
+                let _ = r.send(Err("A translation is already running; wait for it to finish".into()));
+            }
+            return false;
         }
         let caps = self.project.captions_on(ti);
         let (ids, texts): (Vec<u64>, Vec<String>) = caps.iter().map(|&(t, c)| {
@@ -2116,45 +2162,58 @@ impl App {
         }).unzip();
         if ids.is_empty() {
             self.notify("There are no captions on this track to translate");
-            return;
+            if let Some(r) = reply {
+                let _ = r.send(Err("There are no captions on this track to translate".into()));
+            }
+            return false;
         }
-        self.translate_job = Some((crate::translate::start(texts, lang.to_string()), ids, lang.to_string()));
+        self.translate_job = Some(TranslateJob { state: crate::translate::start(texts, lang.to_string()), ids, lang: lang.to_string(), hide, reply });
+        true
     }
 
     /// Pick up a finished translation: a new caption track with the same times and look.
     fn poll_translate(&mut self, ctx: &egui::Context) {
-        let Some((job, _, _)) = &self.translate_job else { return };
+        let Some(job) = &self.translate_job else { return };
         ctx.request_repaint_after(std::time::Duration::from_millis(200));
-        let done = job.lock().unwrap_or_else(|e| e.into_inner()).done.take();
+        let done = job.state.lock().unwrap_or_else(|e| e.into_inner()).done.take();
         let Some(r) = done else { return };
-        let Some((_, ids, lang)) = self.translate_job.take() else { return };
-        match r {
+        let Some(TranslateJob { ids, lang, hide, reply, .. }) = self.translate_job.take() else { return };
+        let out: Result<String, String> = match r {
             Ok(words) => {
                 let clips = crate::model::translated_clips(&mut self.project, &ids, &words, &lang);
                 if clips.is_empty() {
-                    self.notify("The captions were removed before the translation came back");
-                    return;
-                }
-                let n = clips.len();
-                let first = clips[0].id;
-                // the track it came from is hidden, so one language shows at a time; its eye
-                // button on the timeline shows it again
-                let from = self.project.find_clip(ids[0]).map(|(ti, _)| self.project.tracks[ti].id);
-                let tid = self.project.add_track_of(TrackKind::Text, clips);
-                let from_name = from.and_then(|id| self.project.tracks.iter().position(|t| t.id == id)).map(|ti| {
-                    self.project.tracks[ti].hidden = true;
-                    self.project.caption_track_name(ti)
-                });
-                self.caption_track = Some(tid);
-                self.selection = Selection::Clip(first);
-                let lang_name = crate::translate::lang_name(&lang);
-                match from_name {
-                    Some(f) => self.notify(format!("{n} captions translated into {lang_name} on a new track; {f} is hidden (its eye on the timeline shows it again)")),
-                    None => self.notify(format!("{n} captions translated into {lang_name} on a new track")),
+                    Err("The captions were removed before the translation came back".to_string())
+                } else {
+                    let n = clips.len();
+                    let first = clips[0].id;
+                    let from = self.project.find_clip(ids[0]).map(|(ti, _)| self.project.tracks[ti].id);
+                    let tid = self.project.add_track_of(TrackKind::Text, clips);
+                    let new_name = self.project.tracks.iter().position(|t| t.id == tid).map(|ti| self.project.caption_track_name(ti)).unwrap_or_default();
+                    // the track it came from is hidden, so one language shows at a time; its eye
+                    // button on the timeline shows it again
+                    let from_name = from.and_then(|id| self.project.tracks.iter().position(|t| t.id == id)).map(|ti| {
+                        if hide {
+                            self.project.tracks[ti].hidden = true;
+                        }
+                        self.project.caption_track_name(ti)
+                    });
+                    self.caption_track = Some(tid);
+                    self.selection = Selection::Clip(first);
+                    let lang_name = crate::translate::lang_name(&lang);
+                    Ok(match (from_name, hide) {
+                        (Some(f), true) => format!("{n} captions translated into {lang_name} on a new track, {new_name} (track id {tid}); {f} is hidden (its eye on the timeline shows it again)"),
+                        _ => format!("{n} captions translated into {lang_name} on a new track, {new_name} (track id {tid})"),
+                    })
                 }
             }
-            Err(e) if e == "Stopped" => self.notify("Translation stopped"),
-            Err(e) => self.notify(e),
+            Err(e) if e == "Stopped" => Err("Translation stopped".to_string()),
+            Err(e) => Err(e),
+        };
+        match &out {
+            Ok(t) | Err(t) => self.notify(t.clone()),
+        }
+        if let Some(r) = reply {
+            let _ = r.send(out);
         }
     }
 
@@ -3104,6 +3163,8 @@ impl eframe::App for App {
                 let _ = export::write_cover(&self.project, self.images.clone(), &p.with_file_name(crate::projects::COVER_FILE));
             }
         }
+        // Claude's tools, on the projects screen too (they can open a project)
+        self.poll_remote(ctx);
         if self.home {
             self.home_ui(ctx);
         } else {

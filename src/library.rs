@@ -737,9 +737,9 @@ impl App {
             });
         }
         // translate the track into another language, onto a new caption track
-        let tjob = self.translate_job.as_ref().map(|(j, _, l)| {
-            let g = j.lock().unwrap_or_else(|e| e.into_inner());
-            (g.stage.clone(), g.progress, l.clone())
+        let tjob = self.translate_job.as_ref().map(|j| {
+            let g = j.state.lock().unwrap_or_else(|e| e.into_inner());
+            (g.stage.clone(), g.progress, j.lang.clone())
         });
         match tjob {
             Some((stage, prog, _)) => {
@@ -749,8 +749,8 @@ impl App {
                         ui.label(egui::RichText::new(stage).strong());
                         ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
                             if ui.small_button("Stop").clicked() {
-                                if let Some((j, _, _)) = &self.translate_job {
-                                    j.lock().unwrap_or_else(|e| e.into_inner()).cancel = true;
+                                if let Some(j) = &self.translate_job {
+                                    j.state.lock().unwrap_or_else(|e| e.into_inner()).cancel = true;
                                 }
                             }
                         });
@@ -774,7 +774,7 @@ impl App {
                     if b.clicked() {
                         if let Some(ti) = cti {
                             let code = self.translate_lang.clone();
-                            self.start_translate(ti, &code);
+                            self.start_translate(ti, &code, true, None);
                         }
                     }
                 });

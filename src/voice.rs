@@ -796,7 +796,7 @@ impl Panel {
     }
 }
 
-/// The command that connects Claude Code to CapCraft's voice tools.
+/// The command that connects Claude Code to CapCraft's tools (the editor and the voice changer).
 pub fn claude_command() -> String {
     let exe = std::env::current_exe().map(|p| p.display().to_string()).unwrap_or_else(|_| "CapCraft.exe".into());
     format!("claude mcp add capcraft -- \"{exe}\" --mcp")
@@ -1217,14 +1217,19 @@ pub fn handle(line: &str, key: &str) -> Option<String> {
             "protocolVersion": p.get("protocolVersion").and_then(|x| x.as_str()).unwrap_or(MCP_VERSION),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "capcraft", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "CapCraft's voice changer. Make voices from a description with design_voice (give person to pick it for someone found in the clip), see them with list_voices, and pick one for a person with pick_voice. The CapCraft window shows the change within a second."
+            "instructions": "CapCraft, a video editor. Its editor tools work on the project open in the CapCraft window (one is opened when none is): start with get_project to see the tracks. translate_captions puts a caption track into another language on a new track and hides the original (for example the English captions into Spanish); set_track_hidden shows or hides a track; list_captions, edit_caption and add_caption work on the words; apply_caption_style and export_captions use the person's saved styles and save .srt files; undo takes back the last change. Its voice changer: make voices from a description with design_voice (give person to pick it for someone found in the clip), see them with list_voices, and pick one for a person with pick_voice."
         }),
         "ping" => serde_json::json!({}),
-        "tools/list" => serde_json::json!({"tools": tools()}),
+        "tools/list" => {
+            let mut all = crate::remote::tools();
+            all.extend(tools().as_array().cloned().unwrap_or_default());
+            serde_json::json!({"tools": all})
+        }
         "tools/call" => {
             let name = p.get("name").and_then(|x| x.as_str()).unwrap_or("");
             let args = p.get("arguments").cloned().unwrap_or_default();
-            match call_tool(name, &args, key) {
+            let r = if crate::remote::is_tool(name) { crate::remote::call(name, &args) } else { call_tool(name, &args, key) };
+            match r {
                 Ok(t) => text_result(t, false),
                 Err(e) => text_result(e, true),
             }
@@ -1354,7 +1359,8 @@ mod tests {
         assert!(handle(r#"{"jsonrpc":"2.0","method":"notifications/initialized"}"#, "").is_none(), "notifications get no answer");
         let t: serde_json::Value = serde_json::from_str(&handle(r#"{"jsonrpc":"2.0","id":"2","method":"tools/list"}"#, "").unwrap()).unwrap();
         let names: Vec<&str> = t["result"]["tools"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
-        assert_eq!(names, vec!["design_voice", "list_voices", "pick_voice"]);
+        assert!(names.ends_with(&["design_voice", "list_voices", "pick_voice"]), "{names:?}");
+        assert!(names.contains(&"translate_captions") && names.contains(&"set_track_hidden") && names.contains(&"get_project"));
         // a too-short description is refused before anything is sent
         let c: serde_json::Value = serde_json::from_str(&handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"design_voice","arguments":{"description":"deep"}}}"#, "k").unwrap()).unwrap();
         assert_eq!(c["result"]["isError"], true);

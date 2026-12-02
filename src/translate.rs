@@ -33,6 +33,12 @@ pub fn lang_name(code: &str) -> String {
     LANGS.iter().find(|l| l.0.eq_ignore_ascii_case(code)).map(|l| l.1.to_string()).unwrap_or_else(|| code.to_string())
 }
 
+/// A language's code from its code or name, any case ("Spanish", "es", "ES").
+pub fn find_lang(s: &str) -> Option<&'static str> {
+    let s = s.trim();
+    LANGS.iter().find(|l| l.0.eq_ignore_ascii_case(s) || l.1.eq_ignore_ascii_case(s)).map(|l| l.0)
+}
+
 /// Where the words go.
 pub const URL: &str = "https://translate.googleapis.com/translate_a/single";
 

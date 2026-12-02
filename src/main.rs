@@ -19,6 +19,7 @@ mod model;
 mod mylib;
 mod phone;
 mod projects;
+mod remote;
 mod render;
 mod speech;
 mod srt;
