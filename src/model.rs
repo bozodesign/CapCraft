@@ -161,6 +161,24 @@ pub fn fade_gain(f: f32) -> f32 {
 pub const FADE_HANDLE_GAP: f32 = 7.0;
 
 /// Longest fade a clip of `dur` seconds can have (the details panel uses the same limit).
+/// Where a seek lands: on the frame nearest `t` at `fps`, inside 0..`dur`, as the original's
+/// player reports its time snapped to the frame grid (PlayerWin::onPlayProgress, videoeditor.dll
+/// 0x1815f1cd0, through FrameFpsHolder) and keeps a frame step inside the video
+/// (SeekForward 0x1815ed210 stops at the end, SeekBackward 0x1815ed0f0 at 0). When the end
+/// isn't on a frame, the last whole frame before it is the furthest a seek goes, so the end
+/// shows the video's last picture. Which way FrameFpsHolder rounds isn't visible there;
+/// CapCraft takes the first frame at or after `t`, so a seek to a clip's start (captions heard
+/// from speech start on whole milliseconds, not frames) always lands inside that clip.
+pub fn seek_frame(t: f64, fps: f64, dur: f64) -> f64 {
+    let dur = dur.max(0.0);
+    if !(fps > 0.0) || !t.is_finite() {
+        return t.clamp(0.0, dur);
+    }
+    let f = (t * fps - 1e-6).ceil() / fps;
+    let f = if f > dur + 1e-9 { (dur * fps + 1e-9).floor() / fps } else { f };
+    f.clamp(0.0, dur)
+}
+
 pub fn fade_limit(dur: f64) -> f32 {
     ((dur / 2.0).max(0.1) as f32).min(FADE_MAX)
 }
@@ -2663,6 +2681,20 @@ pub fn short_time(t: f64) -> String {
 #[cfg(test)]
 mod media_group_tests {
     use super::*;
+
+    #[test]
+    fn a_seek_lands_on_a_frame_inside_the_video() {
+        // the first frame at or after the time: a caption starting at 1.01 s is showing there
+        assert!((seek_frame(1.01, 30.0, 10.0) - 31.0 / 30.0).abs() < 1e-9);
+        assert!((seek_frame(1.0, 30.0, 10.0) - 1.0).abs() < 1e-9, "a time on a frame stays");
+        assert!((seek_frame(31.0 / 30.0, 30.0, 10.0) - 31.0 / 30.0).abs() < 1e-9);
+        assert_eq!(seek_frame(-3.0, 30.0, 10.0), 0.0);
+        assert_eq!(seek_frame(99.0, 30.0, 10.0), 10.0);
+        // an end that isn't on a frame: the last whole frame before it
+        let end = seek_frame(9.99, 30.0, 9.99);
+        assert!((end - 299.0 / 30.0).abs() < 1e-9, "{end}");
+        assert_eq!(seek_frame(2.5, 0.0, 10.0), 2.5);
+    }
 
     fn media(id: u64, name: &str) -> Media {
         Media { id, kind: MediaKind::Video, path: format!("C:/v/{name}"), name: name.into(), duration: 5.0, width: 1920, height: 1080, has_audio: false, fps: 30.0, color: [0; 4], color2: [0; 4] }

@@ -1906,7 +1906,7 @@ impl App {
     }
 
     pub fn seek(&mut self, t: f64) {
-        let t = t.clamp(0.0, self.project.duration().max(0.0));
+        let t = crate::model::seek_frame(t, self.project.fps, self.project.duration());
         self.playhead = t;
         if self.playing {
             self.play();
