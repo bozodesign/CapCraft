@@ -124,6 +124,9 @@ impl App {
             if ui.add_sized([ui.available_width(), 32.0], egui::Button::new("📂   Open project file…").frame(false)).clicked() {
                 open_file = true;
             }
+            if ui.add_sized([ui.available_width(), 32.0], egui::Button::new("⬇   Import a draft…").frame(false)).on_hover_text("Bring in a project from the desktop editor's drafts: its clips, texts and tracks come into a new project").clicked() {
+                self.open_drafts();
+            }
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
                 let root = projects::root();
                 if ui.small_button("📂").on_hover_text("Show folder").clicked() {

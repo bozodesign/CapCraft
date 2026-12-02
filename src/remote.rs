@@ -32,20 +32,22 @@ fn conn_file() -> std::path::PathBuf {
 /// The editor tools, as MCP lists them.
 pub fn tools() -> Vec<Value> {
     let track = json!({"description": "A caption or other track: its id, its name as get_project shows it (\"Captions 1\"), or for captions the language of a translated track (\"Spanish\", \"es\"). Leave it out for the caption track shown in the Captions tab.", "type": ["string", "integer"]});
-    vec![
-        json!({"name": "get_project", "description": "What's open in the CapCraft window: the project's name, length and size, every track (id, name, kind, hidden or not, number of clips; caption tracks with their language and first words), the saved caption styles and the languages captions can be translated into.", "inputSchema": {"type": "object", "properties": {}}}),
+    let mut v = vec![
+        json!({"name": "get_project", "description": "What's open in the CapCraft window: the project's name, length and size, every track (id, name, kind, hidden or not, number of clips; caption tracks with their language and first words), the saved caption styles and the caption languages known by name.", "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "list_projects", "description": "The person's CapCraft projects, newest first.", "inputSchema": {"type": "object", "properties": {}}}),
         json!({"name": "open_project", "description": "Open one of the person's projects by name (from list_projects) in the CapCraft window. The project open now is saved first.", "inputSchema": {"type": "object", "properties": {"name": {"type": "string"}}, "required": ["name"]}}),
         json!({"name": "list_captions", "description": "Every caption on one caption track, in time order: id, start and end (seconds) and words.", "inputSchema": {"type": "object", "properties": {"track": track}}}),
-        json!({"name": "translate_captions", "description": "Translate one caption track (for example the English one) into another language, onto a new caption track with the same times and style. The track it came from is hidden unless hide_original is false. Waits until it's done (the words go to Google Translate online). Returns the new track's name and id.", "inputSchema": {"type": "object", "properties": {"track": track, "language": {"type": "string", "description": "The language to translate into: a name (\"Spanish\", \"Japanese\") or a code (\"es\", \"ja\"). See get_project for the list."}, "hide_original": {"type": "boolean", "default": true}}, "required": ["language"]}}),
-        json!({"name": "set_track_hidden", "description": "Hide a track from the video (or show it again). Hidden tracks stay on the timeline.", "inputSchema": {"type": "object", "properties": {"track": track, "hidden": {"type": "boolean"}}, "required": ["track", "hidden"]}}),
+        json!({"name": "add_translated_track", "description": "Put a caption track into another language: you translate its captions (read them with list_captions) and give the translations here, one per caption in the same order. A new caption track is made with the same times, style and place, each caption keeping the words it came from; the original track is hidden unless hide_original is false. CapCraft sends nothing online for this.", "inputSchema": {"type": "object", "properties": {"track": track, "language": {"type": "string", "description": "The language the translations are in: a name (\"Spanish\") or a code (\"es\")."}, "texts": {"type": "array", "items": {"type": "string"}, "description": "The translated words, one per caption, in time order."}, "hide_original": {"type": "boolean", "default": true}}, "required": ["language", "texts"]}}),
         json!({"name": "edit_caption", "description": "Change one caption's words (by its id from list_captions). Its time and style stay.", "inputSchema": {"type": "object", "properties": {"id": {"type": "integer"}, "text": {"type": "string"}}, "required": ["id", "text"]}}),
         json!({"name": "add_caption", "description": "Add a caption at a time (seconds). It goes on the caption track shown when there's room, taking that track's style.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "start": {"type": "number", "minimum": 0}, "duration": {"type": "number", "exclusiveMinimum": 0}}, "required": ["text", "start"]}}),
         json!({"name": "apply_caption_style", "description": "Put one of the person's saved caption styles (font, size, colours, effects and place; by name from get_project) on every caption of a track.", "inputSchema": {"type": "object", "properties": {"style": {"type": "string"}, "track": track}, "required": ["style"]}}),
         json!({"name": "export_captions", "description": "Save one caption track as a subtitle file (.srt) at an absolute path.", "inputSchema": {"type": "object", "properties": {"track": track, "path": {"type": "string"}}, "required": ["path"]}}),
         json!({"name": "seek", "description": "Move the playhead to a time (seconds).", "inputSchema": {"type": "object", "properties": {"seconds": {"type": "number", "minimum": 0}}, "required": ["seconds"]}}),
         json!({"name": "undo", "description": "Undo the last change in the CapCraft window (as Ctrl+Z).", "inputSchema": {"type": "object", "properties": {}}}),
-    ]
+    ];
+    // the editing tools: clips, media, cuts, trims, speed, filters, transitions, export, drafts
+    v.extend(crate::remote_edit::tools());
+    v
 }
 
 /// Whether a tool is one of these (answered by the CapCraft window).
@@ -312,9 +314,15 @@ impl App {
     }
 
     fn remote_call(&mut self, ctx: &egui::Context, tool: &str, a: &Value, reply: mpsc::Sender<Result<String, String>>) -> Reply {
-        let needs_project = !matches!(tool, "list_projects" | "open_project");
+        let needs_project = !matches!(tool, "list_projects" | "open_project") && !crate::remote_edit::without_project(tool);
         if needs_project && self.home {
             return Reply::Now(Err("No project is open in CapCraft (its projects screen is showing): use list_projects and open_project first".into()));
+        }
+        if let Some(r) = self.edit_call(ctx, tool, a, reply.clone()) {
+            if matches!(&r, Reply::Now(Ok(_))) && !crate::remote_edit::read_only(tool) {
+                self.notify(format!("Claude: {}", tool.replace('_', " ")));
+            }
+            return r;
         }
         let s = |k: &str| a.get(k).and_then(|x| x.as_str()).unwrap_or("").to_string();
         let r = match tool {
@@ -356,28 +364,17 @@ impl App {
                     out
                 })
             }
-            "translate_captions" => {
+            "add_translated_track" => {
                 let fb = self.caption_track_index();
-                let ti = match find_track(&self.project, &a["track"], fb) {
-                    Ok(ti) => ti,
-                    Err(e) => return Reply::Now(Err(e)),
-                };
-                let Some(code) = crate::translate::find_lang(&s("language")) else {
-                    return Reply::Now(Err(format!("CapCraft can't translate into \"{}\". It can: {}", s("language"), crate::translate::LANGS.iter().map(|l| l.1).collect::<Vec<_>>().join(", "))));
-                };
-                let hide = a.get("hide_original").and_then(|x| x.as_bool()).unwrap_or(true);
-                self.translate_lang = code.to_string();
-                // the answer comes when the new track is made (or the reason it couldn't be)
-                self.start_translate(ti, code, hide, Some(reply));
-                return Reply::Later;
-            }
-            "set_track_hidden" => {
-                let fb = self.caption_track_index();
-                find_track(&self.project, &a["track"], fb).map(|ti| {
-                    let hidden = a.get("hidden").and_then(|x| x.as_bool()).unwrap_or(true);
-                    self.project.tracks[ti].hidden = hidden;
-                    format!("{} is {}.", track_name(&self.project, ti), if hidden { "hidden" } else { "shown" })
-                })
+                let texts: Vec<String> = a["texts"].as_array().into_iter().flatten().map(|x| x.as_str().unwrap_or("").to_string()).collect();
+                let given = s("language");
+                let lang = crate::translate::find_lang(&given).map(str::to_string).unwrap_or_else(|| given.trim().to_string());
+                if lang.is_empty() {
+                    Err("Say which language the translations are in".into())
+                } else {
+                    let hide = a.get("hide_original").and_then(|x| x.as_bool()).unwrap_or(true);
+                    find_track(&self.project, &a["track"], fb).and_then(|ti| self.add_translated_track(ti, &lang, &texts, hide))
+                }
             }
             "edit_caption" => {
                 let id = a.get("id").and_then(|x| x.as_u64()).unwrap_or(0);
@@ -521,7 +518,7 @@ mod tests {
         assert_eq!(find_track(&p, &json!(p.tracks[caps[1]].id), None), Ok(caps[1]));
         assert_eq!(find_track(&p, &Value::Null, Some(caps[0])), Ok(caps[0]));
         assert!(find_track(&p, &json!("Klingon"), None).is_err());
-        assert!(is_tool("translate_captions") && !is_tool("design_voice"));
+        assert!(is_tool("add_translated_track") && is_tool("split_clip") && !is_tool("design_voice"));
         let (a, b) = (new_token(), new_token());
         assert_eq!(a.len(), 32);
         assert_ne!(a, b);

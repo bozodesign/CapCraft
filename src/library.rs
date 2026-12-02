@@ -736,50 +736,6 @@ impl App {
                 }
             });
         }
-        // translate the track into another language, onto a new caption track
-        let tjob = self.translate_job.as_ref().map(|j| {
-            let g = j.state.lock().unwrap_or_else(|e| e.into_inner());
-            (g.stage.clone(), g.progress, j.lang.clone())
-        });
-        match tjob {
-            Some((stage, prog, _)) => {
-                egui::Frame::new().fill(BG2).corner_radius(6.0).inner_margin(egui::Margin::same(8)).show(ui, |ui| {
-                    ui.horizontal(|ui| {
-                        ui.add(egui::Spinner::new().size(14.0).color(ACCENT));
-                        ui.label(egui::RichText::new(stage).strong());
-                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                            if ui.small_button("Stop").clicked() {
-                                if let Some(j) = &self.translate_job {
-                                    j.state.lock().unwrap_or_else(|e| e.into_inner()).cancel = true;
-                                }
-                            }
-                        });
-                    });
-                    ui.add(egui::ProgressBar::new(prog).desired_height(6.0).fill(ACCENT));
-                });
-            }
-            None => {
-                ui.horizontal(|ui| {
-                    ui.label(egui::RichText::new("Translate").color(MUTED));
-                    egui::ComboBox::from_id_salt("tr_lang").selected_text(crate::translate::lang_name(&self.translate_lang)).width(110.0).show_ui(ui, |ui| {
-                        for (code, name) in crate::translate::LANGS {
-                            ui.selectable_value(&mut self.translate_lang, code.to_string(), name);
-                        }
-                    });
-                    let lang = crate::translate::lang_name(&self.translate_lang);
-                    let ok = cti.is_some();
-                    let tip = format!("Translate these captions into {lang} on a new caption track, with the same times and style. The words are sent online to Google Translate; nothing else is.");
-                    let b = icon_button_on(ui, ok, false, "🌐", &tip);
-                    let b = if ok { b } else { b.on_disabled_hover_text("Add captions first") };
-                    if b.clicked() {
-                        if let Some(ti) = cti {
-                            let code = self.translate_lang.clone();
-                            self.start_translate(ti, &code, true, None);
-                        }
-                    }
-                });
-            }
-        }
         ui.horizontal(|ui| {
             ui.checkbox(&mut self.project.captions_share_style, "Same style per track").on_hover_text("Style and position go to every caption on the same track. Each caption track keeps its own settings.");
             // a saved style put on every caption at once
@@ -882,7 +838,7 @@ impl App {
             }
             hint(
                 ui,
-                "Auto captions, type them, or import a subtitle file (.srt, .ass, .lrc, .txt), or drag one onto the window (each one gets its own new track). Words keep the times they were said, for word-by-word display.\n\nIn the list: Enter splits a caption at the cursor, Shift+Enter starts a new line, Backspace at the start joins it to the one before, Delete at the end joins the next one, ↑ ↓ move between captions.\n\nTranslate makes a new caption track in another language (Spanish first) from the one shown, with the same times and style; the track it came from is hidden so one language shows at a time. Each caption track keeps its own style and position.\n\nKeyword highlight uses the original's online service, so it isn't here.",
+                "Auto captions, type them, or import a subtitle file (.srt, .ass, .lrc, .txt), or drag one onto the window (each one gets its own new track). Words keep the times they were said, for word-by-word display.\n\nIn the list: Enter splits a caption at the cursor, Shift+Enter starts a new line, Backspace at the start joins it to the one before, Delete at the end joins the next one, ↑ ↓ move between captions.\n\nTo put captions into another language, ask Claude (Settings → Claude): it writes the translation onto a new caption track with the same times and style and hides the original, so one language shows at a time. Each caption track keeps its own style and position.\n\nKeyword highlight uses the original's online service, so it isn't here.",
             );
         });
         let hits_now = hits.clone();

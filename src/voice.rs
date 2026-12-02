@@ -1217,7 +1217,7 @@ pub fn handle(line: &str, key: &str) -> Option<String> {
             "protocolVersion": p.get("protocolVersion").and_then(|x| x.as_str()).unwrap_or(MCP_VERSION),
             "capabilities": {"tools": {}},
             "serverInfo": {"name": "capcraft", "version": env!("CARGO_PKG_VERSION")},
-            "instructions": "CapCraft, a video editor. Its editor tools work on the project open in the CapCraft window (one is opened when none is): start with get_project to see the tracks. translate_captions puts a caption track into another language on a new track and hides the original (for example the English captions into Spanish); set_track_hidden shows or hides a track; list_captions, edit_caption and add_caption work on the words; apply_caption_style and export_captions use the person's saved styles and save .srt files; undo takes back the last change. Its voice changer: make voices from a description with design_voice (give person to pick it for someone found in the clip), see them with list_voices, and pick one for a person with pick_voice."
+            "instructions": "CapCraft, a video editor. Its tools work on the project open in the CapCraft window (one is opened when none is): start with get_project to see the tracks and list_clips to see the clips. Edit with import_media, add_to_timeline, split_clip, trim_clip, move_clip, delete_clips, set_clip (speed, volume, fades, position, size, turn, opacity), set_filter, set_effect, set_transition, add_text, set_text and set_track (hide, sound off, lock); undo and redo take changes back; save_project saves, export_video makes the .mp4 (export_status says how far it is). Captions: list_captions, edit_caption, add_caption, apply_caption_style, export_captions; to put a caption track into another language, translate its captions yourself and give them to add_translated_track, which makes a new track and hides the original. list_drafts and import_draft bring in projects from the desktop editor's drafts. Its voice changer: make voices from a description with design_voice (give person to pick it for someone found in the clip), see them with list_voices, and pick one for a person with pick_voice."
         }),
         "ping" => serde_json::json!({}),
         "tools/list" => {
@@ -1360,7 +1360,7 @@ mod tests {
         let t: serde_json::Value = serde_json::from_str(&handle(r#"{"jsonrpc":"2.0","id":"2","method":"tools/list"}"#, "").unwrap()).unwrap();
         let names: Vec<&str> = t["result"]["tools"].as_array().unwrap().iter().map(|x| x["name"].as_str().unwrap()).collect();
         assert!(names.ends_with(&["design_voice", "list_voices", "pick_voice"]), "{names:?}");
-        assert!(names.contains(&"translate_captions") && names.contains(&"set_track_hidden") && names.contains(&"get_project"));
+        assert!(names.contains(&"add_translated_track") && names.contains(&"set_track") && names.contains(&"get_project") && names.contains(&"trim_clip") && names.contains(&"import_draft"));
         // a too-short description is refused before anything is sent
         let c: serde_json::Value = serde_json::from_str(&handle(r#"{"jsonrpc":"2.0","id":3,"method":"tools/call","params":{"name":"design_voice","arguments":{"description":"deep"}}}"#, "k").unwrap()).unwrap();
         assert_eq!(c["result"]["isError"], true);
