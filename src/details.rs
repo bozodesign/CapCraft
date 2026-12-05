@@ -1045,19 +1045,25 @@ impl App {
         slider(ui, "Bleach", &mut g.bleach, 0.0..=1.0, 0.0, "", 100.0);
         slider(ui, "Halation", &mut g.halation, 0.0..=1.0, 0.0, "", 100.0);
         slider(ui, "Grain", &mut g.grain, 0.0..=1.0, 0.0, "", 100.0);
-        if g.grain > 0.0 {
+        // grain's own settings stay in place, greyed out while there's no grain, so the panel
+        // doesn't jump while the Grain slider is dragged to and from 0 (the person's request)
+        let on = g.grain > 0.0;
+        ui.add_enabled_ui(on, |ui| {
             slider(ui, "Grain size", &mut g.grain_size, crate::model::GRAIN_SIZE_MIN..=1.0, crate::model::GRAIN_SIZE_DEFAULT, "", 100.0);
-            ui.checkbox(&mut g.grain_mono, "Black & white grain").on_hover_text("Off: colour grain, as film's three colour layers each have their own. On: grey grain only");
-        } else {
-            ui.horizontal(|ui| {
-                if icon_button(ui, "✨", "Add grain: the soft moving texture of cinema film, at half strength (where an effect starts in the original)").clicked() {
+        });
+        ui.horizontal(|ui| {
+            ui.add_enabled(on, egui::Checkbox::new(&mut g.grain_mono, "Black & white grain"))
+                .on_hover_text("Off: colour grain, as film's three colour layers each have their own. On: grey grain only")
+                .on_disabled_hover_text("Turn Grain up first (or ✨ adds it)");
+            ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                let b = icon_button_on(ui, !on, false, "✨", "Add grain: the soft moving texture of cinema film, at half strength (where an effect starts in the original). The \"Cinema film\" look above has it too.");
+                if b.clicked() {
                     g.grain = crate::model::EFFECT_VALUE_DEFAULT;
                     g.grain_size = crate::model::GRAIN_SIZE_DEFAULT;
                     g.grain_mono = false;
                 }
-                hint(ui, "Or pick the \"Cinema film\" look above.");
             });
-        }
+        });
         let grade = g.clone();
         ui.add_space(6.0);
         ui.horizontal(|ui| {
