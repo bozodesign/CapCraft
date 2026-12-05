@@ -1110,11 +1110,50 @@ pub const WORD_HIGHLIGHT_DEFAULT: [u8; 4] = [255, 214, 10, 255];
 pub const WORD_POP_SCALE: f32 = 1.3;
 pub const WORD_POP_SECS: f32 = 0.2;
 /// How quick the person may make it (the person's request: the pop's speed can be set): from a
-/// snap of 0.05 s to a slow settle of 1 s, each text keeping its own (`TextStyle::word_pop_secs`).
-pub const WORD_POP_SECS_MIN: f32 = 0.05;
+/// snap of 0.1 s, the shortest animation the original allows (`ANIM_MIN_SECS`), to a slow
+/// settle of 1 s, each text keeping its own (`TextStyle::word_pop_secs`).
+pub const WORD_POP_SECS_MIN: f32 = ANIM_MIN_SECS;
 pub const WORD_POP_SECS_MAX: f32 = 1.0;
 fn word_pop_secs_default() -> f32 {
     WORD_POP_SECS
+}
+
+/// The shortest a text or sticker animation may be: 100000 µs, the floor the original's
+/// DraftUpdate::update_sticker_animation_duration (videoeditor.dll 0x1810c8010) puts on its in,
+/// out and loop animations.
+pub const ANIM_MIN_SECS: f32 = 0.1;
+
+/// A text's in and out animation lengths fitted into its clip (`dur` seconds), as the original
+/// refits them (update_sticker_animation_duration 0x1810c8010): with both, if they already fit
+/// they stay; else each takes its share of the clip (in/(in+out) and out/(in+out)), at least
+/// `ANIM_MIN_SECS`, and the longer one gets the rest so they meet exactly (equal shares: the out
+/// one gets the rest unless it was the longer before). One alone longer than the clip becomes
+/// the clip's length (at least `ANIM_MIN_SECS`). Lengths without an animation pass through.
+pub fn fit_text_anims(in_len: f32, out_len: f32, has_in: bool, has_out: bool, dur: f32) -> (f32, f32) {
+    let one = |l: f32| if dur <= l { if dur >= ANIM_MIN_SECS { dur } else { ANIM_MIN_SECS } } else { l };
+    match (has_in, has_out) {
+        (true, true) => {
+            let sum = in_len + out_len;
+            if sum < dur || sum <= 0.0 {
+                return (in_len, out_len);
+            }
+            let mut a = (in_len / sum * dur).max(ANIM_MIN_SECS);
+            let mut b = (out_len / sum * dur).max(ANIM_MIN_SECS);
+            if a < b {
+                b = dur - a;
+            } else if b < a {
+                a = dur - b;
+            } else if out_len <= in_len {
+                b = dur - a;
+            } else {
+                a = dur - b;
+            }
+            (a, b)
+        }
+        (true, false) => (one(in_len), out_len),
+        (false, true) => (in_len, one(out_len)),
+        _ => (in_len, out_len),
+    }
 }
 
 /// How big a popping word is `since` seconds after it's said when it settles over `secs`:
@@ -2693,6 +2732,25 @@ pub fn short_time(t: f64) -> String {
 #[cfg(test)]
 mod media_group_tests {
     use super::*;
+
+    #[test]
+    fn text_animations_fit_their_clip_as_the_original_fits_them() {
+        let close = |a: (f32, f32), b: (f32, f32)| (a.0 - b.0).abs() < 1e-5 && (a.1 - b.1).abs() < 1e-5;
+        // both fit: kept
+        assert!(close(fit_text_anims(0.5, 0.5, true, true, 2.0), (0.5, 0.5)));
+        // too long together: shared by their sizes, the longer one taking the rest
+        assert!(close(fit_text_anims(1.0, 3.0, true, true, 2.0), (0.5, 1.5)));
+        assert!(close(fit_text_anims(3.0, 1.0, true, true, 2.0), (1.5, 0.5)));
+        // equal: the out one gets the rest
+        assert!(close(fit_text_anims(1.0, 1.0, true, true, 1.0), (0.5, 0.5)));
+        // a tiny share is lifted to 0.1 s and the other gives way
+        assert!(close(fit_text_anims(0.01, 2.0, true, true, 1.0), (0.1, 0.9)));
+        // one alone: cut to the clip, never under 0.1 s
+        assert!(close(fit_text_anims(3.0, 0.5, true, false, 2.0), (2.0, 0.5)));
+        assert!(close(fit_text_anims(0.5, 3.0, false, true, 0.05), (0.5, 0.1)));
+        assert!(close(fit_text_anims(0.5, 0.5, true, false, 2.0), (0.5, 0.5)));
+        assert_eq!(ANIM_MIN_SECS, 0.1);
+    }
 
     #[test]
     fn a_seek_lands_on_a_frame_inside_the_video() {

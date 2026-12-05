@@ -1518,8 +1518,11 @@ impl Renderer {
         look.opacity = look.tf.opacity;
         let total_chars = s.content.chars().count();
         let mut visible = total_chars + 64;
-        let kin = if s.anim_in_len > 0.0 { (lt / s.anim_in_len.min(dur)).clamp(0.0, 1.0) } else { 1.0 };
-        let kout = if s.anim_out_len > 0.0 { ((dur - lt) / s.anim_out_len.min(dur)).clamp(0.0, 1.0) } else { 1.0 };
+        // the in and out animations fitted into the clip as the original fits them
+        // (DraftUpdate::update_sticker_animation_duration, model::fit_text_anims)
+        let (in_len, out_len) = crate::model::fit_text_anims(s.anim_in_len, s.anim_out_len, s.anim_in != TextAnim::None, s.anim_out != TextAnim::None, dur);
+        let kin = if in_len > 0.0 { (lt / in_len).clamp(0.0, 1.0) } else { 1.0 };
+        let kout = if out_len > 0.0 { ((dur - lt) / out_len).clamp(0.0, 1.0) } else { 1.0 };
         match s.anim_in {
             TextAnim::FadeIn => look.opacity *= kin,
             TextAnim::Typewriter => visible = (total_chars as f32 * kin).ceil() as usize,
@@ -2056,6 +2059,7 @@ mod tests {
         assert_eq!(word_pop_scale(0.15, 0.1), 1.0);
         assert!(word_pop_scale(0.15, 0.6) > 1.1);
         assert_eq!(word_pop_scale(0.0, 0.0), WORD_POP_SCALE, "too quick is held at the quickest");
+        assert_eq!(WORD_POP_SECS_MIN, 0.1, "the original's shortest animation");
         assert_eq!(word_pop_scale(WORD_POP_SECS_MIN, 0.0), 1.0);
         assert!(word_pop_scale(0.9, 5.0) > 1.0 && word_pop_scale(WORD_POP_SECS_MAX, 5.0) == 1.0);
         // older texts read back with the usual speed
