@@ -869,7 +869,7 @@ impl App {
             let c = &mut self.project.tracks[ti].clips[ci];
             let id = c.id;
             let selected = self.selection == Selection::Clip(id);
-            let active = self.playhead >= c.start && self.playhead < c.end();
+            let active = crate::model::shows_at(c, self.playhead);
             let hit = hits_now.contains(&id);
             let eid = egui::Id::new(("cap_edit", id));
             // A long list from Auto captions: rows out of view only keep their room, so the list
@@ -958,7 +958,7 @@ impl App {
         match act {
             Some(Act::Seek(id, t)) => {
                 self.selection = Selection::Clip(id);
-                self.seek(t + 1e-3);
+                self.seek(t);
             }
             Some(Act::Remove(id)) => {
                 self.selection = Selection::Clip(id);
@@ -968,7 +968,7 @@ impl App {
                 Some(new_id) => {
                     self.selection = Selection::Clip(new_id);
                     if let Some(t) = self.project.clip(new_id).map(|c| c.start) {
-                        self.seek(t + 1e-3);
+                        self.seek(t);
                     }
                     focus(ui.ctx(), new_id, 0);
                 }
@@ -995,7 +995,7 @@ impl App {
                 let at = if at_end { len_of(&self.project, id) } else { 0 };
                 self.selection = Selection::Clip(id);
                 if let Some(t) = self.project.clip(id).map(|c| c.start) {
-                    self.seek(t + 1e-3);
+                    self.seek(t);
                 }
                 focus(ui.ctx(), id, at);
             }

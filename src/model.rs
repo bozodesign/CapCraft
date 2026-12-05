@@ -161,6 +161,18 @@ pub fn fade_gain(f: f32) -> f32 {
 pub const FADE_HANDLE_GAP: f32 = 7.0;
 
 /// Longest fade a clip of `dur` seconds can have (the details panel uses the same limit).
+/// A time this close to a frame (seconds) counts as that frame: 800 µs, the tolerance the
+/// original's FrameTimeFactory::getRoundAlignTime and getTailAlignTime (videoeditor.dll
+/// 0x180f69030, 0x180f69140; the constant at 0x18317a778) allow before aligning a time.
+pub const FRAME_SNAP_SECS: f64 = 0.0008;
+
+/// Whether a clip is on screen at `t`: from its start to its end, each counted at the frame it's
+/// within `FRAME_SNAP_SECS` of (as the original aligns times), so a seek to a caption's start
+/// that lands on the frame a hair before it shows that caption.
+pub fn shows_at(c: &Clip, t: f64) -> bool {
+    t >= c.start - FRAME_SNAP_SECS && t < c.end() - FRAME_SNAP_SECS
+}
+
 /// Where a seek lands: on the frame nearest `t` at `fps`, inside 0..`dur`, as the original's
 /// player reports its time snapped to the frame grid (PlayerWin::onPlayProgress, videoeditor.dll
 /// 0x1815f1cd0, through FrameFpsHolder) and keeps a frame step inside the video
@@ -174,7 +186,10 @@ pub fn seek_frame(t: f64, fps: f64, dur: f64) -> f64 {
     if !(fps > 0.0) || !t.is_finite() {
         return t.clamp(0.0, dur);
     }
-    let f = (t * fps - 1e-6).ceil() / fps;
+    // within FRAME_SNAP_SECS of a frame it is that frame (getRoundAlignTime's tolerance)
+    let x = t * fps;
+    let near = x.round();
+    let f = if (x - near).abs() / fps < FRAME_SNAP_SECS { near / fps } else { x.ceil() / fps };
     let f = if f > dur + 1e-9 { (dur * fps + 1e-9).floor() / fps } else { f };
     f.clamp(0.0, dur)
 }
@@ -2756,6 +2771,17 @@ mod media_group_tests {
 
     #[test]
     fn a_seek_lands_on_a_frame_inside_the_video() {
+        // within 0.8 ms of a frame it is that frame; a caption's start that's a hair past one
+        // doesn't jump to the next
+        assert!((seek_frame(1.0 + 0.0005, 30.0, 10.0) - 1.0).abs() < 1e-9);
+        assert!((seek_frame(1.0 - 0.0005, 30.0, 10.0) - 1.0).abs() < 1e-9);
+        assert!((seek_frame(1.0 + 0.002, 30.0, 10.0) - 31.0 / 30.0).abs() < 1e-9);
+        assert_eq!(FRAME_SNAP_SECS, 0.0008);
+        // and a caption starting that hair past the frame is showing there
+        let mut c = Clip::new(1, None, 31.0 / 30.0 + 0.0005, 1.0);
+        assert!(shows_at(&c, seek_frame(c.start, 30.0, 10.0)));
+        c.start = 2.0;
+        assert!(!shows_at(&c, 1.99) && shows_at(&c, 2.0) && shows_at(&c, 2.99) && !shows_at(&c, 3.0));
         // the first frame at or after the time: a caption starting at 1.01 s is showing there
         assert!((seek_frame(1.01, 30.0, 10.0) - 31.0 / 30.0).abs() < 1e-9);
         assert!((seek_frame(1.0, 30.0, 10.0) - 1.0).abs() < 1e-9, "a time on a frame stays");

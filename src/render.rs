@@ -1743,14 +1743,14 @@ impl Renderer {
             }
         }
         for tr in p.tracks.iter().filter(|t| t.kind == TrackKind::Overlay && !t.hidden) {
-            for c in tr.clips.iter().filter(|c| t >= c.start && t < c.end()) {
+            for c in tr.clips.iter().filter(|c| crate::model::shows_at(c, t)) {
                 if let Some(b) = self.draw_visual(&mut out, p, c, t, src, false) {
                     boxes.push(b);
                 }
             }
         }
         for tr in p.tracks.iter().filter(|t| t.kind == TrackKind::Text && !t.hidden) {
-            for c in tr.clips.iter().filter(|c| t >= c.start && t < c.end()) {
+            for c in tr.clips.iter().filter(|c| crate::model::shows_at(c, t)) {
                 if let Some(b) = self.draw_text(&mut out, p, c, t) {
                     boxes.push(b);
                 }
