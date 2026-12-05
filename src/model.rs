@@ -1110,9 +1110,11 @@ pub const WORD_HIGHLIGHT_DEFAULT: [u8; 4] = [255, 214, 10, 255];
 pub const WORD_POP_SCALE: f32 = 1.3;
 pub const WORD_POP_SECS: f32 = 0.2;
 /// How quick the person may make it (the person's request: the pop's speed can be set): from a
-/// snap of 0.1 s, the shortest animation the original allows (`ANIM_MIN_SECS`), to a slow
-/// settle of 1 s, each text keeping its own (`TextStyle::word_pop_secs`).
-pub const WORD_POP_SECS_MIN: f32 = ANIM_MIN_SECS;
+/// snap of 0.02 s to a slow settle of 1 s, each text keeping its own (`TextStyle::word_pop_secs`).
+/// The person asked for pops quicker than the original's shortest animation (`ANIM_MIN_SECS`,
+/// 0.1 s, which still holds for text in/out animations), so this goes below it. At 30 frames a
+/// second one frame is 0.033 s: a pop under that shows in at most one frame.
+pub const WORD_POP_SECS_MIN: f32 = 0.02;
 pub const WORD_POP_SECS_MAX: f32 = 1.0;
 fn word_pop_secs_default() -> f32 {
     WORD_POP_SECS

@@ -1167,7 +1167,15 @@ impl App {
                 });
                 // how fast the pop settles: smaller is quicker and snappier
                 if s.word_pop {
-                    slider(ui, "Pop time", &mut s.word_pop_secs, crate::model::WORD_POP_SECS_MIN..=crate::model::WORD_POP_SECS_MAX, crate::model::WORD_POP_SECS, " s", 1.0);
+                    // logarithmic, so the quick end (0.02 s, 0.05 s) has room to pick from
+                    ui.horizontal(|ui| {
+                        ui.add_sized([86.0, 20.0], egui::Label::new(RichText::new("Pop time").color(MUTED)));
+                        ui.add(egui::Slider::new(&mut s.word_pop_secs, crate::model::WORD_POP_SECS_MIN..=crate::model::WORD_POP_SECS_MAX).logarithmic(true).suffix(" s").max_decimals(2))
+                            .on_hover_text("How long a word takes to settle after it pops: smaller is quicker and snappier. You can also type a time.");
+                        if (s.word_pop_secs - crate::model::WORD_POP_SECS).abs() > 1e-4 && ui.small_button("↺").on_hover_text("Reset").clicked() {
+                            s.word_pop_secs = crate::model::WORD_POP_SECS;
+                        }
+                    });
                 }
                 let n = s.spans(dur).len();
                 let each = if n > 0 { dur / n as f64 } else { 0.0 };

@@ -2059,7 +2059,8 @@ mod tests {
         assert_eq!(word_pop_scale(0.15, 0.1), 1.0);
         assert!(word_pop_scale(0.15, 0.6) > 1.1);
         assert_eq!(word_pop_scale(0.0, 0.0), WORD_POP_SCALE, "too quick is held at the quickest");
-        assert_eq!(WORD_POP_SECS_MIN, 0.1, "the original's shortest animation");
+        assert_eq!(WORD_POP_SECS_MIN, 0.02, "quicker than the original's 0.1 s, as the person asked");
+        assert!(word_pop_scale(0.01, 0.02) > 1.0 && word_pop_scale(0.03, 0.05) > 1.0 && word_pop_scale(0.05, 0.05) == 1.0);
         assert_eq!(word_pop_scale(WORD_POP_SECS_MIN, 0.0), 1.0);
         assert!(word_pop_scale(0.9, 5.0) > 1.0 && word_pop_scale(WORD_POP_SECS_MAX, 5.0) == 1.0);
         // older texts read back with the usual speed
