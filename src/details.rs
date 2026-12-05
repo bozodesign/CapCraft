@@ -1161,11 +1161,14 @@ impl App {
                 ui.horizontal(|ui| {
                     ui.add_sized([86.0, 20.0], egui::Label::new(RichText::new("Pop").color(MUTED)));
                     ui.checkbox(&mut s.word_pop, "Pop each word").on_hover_text(format!(
-                        "Each word shows a little bigger ({:.0}%) the moment it's said, then settles to its size in {:.1} s: a small bounce that draws the eye to it",
-                        crate::model::WORD_POP_SCALE * 100.0,
-                        crate::model::WORD_POP_SECS
+                        "Each word shows a little bigger ({:.0}%) the moment it's said, then settles to its size: a small bounce that draws the eye to it",
+                        crate::model::WORD_POP_SCALE * 100.0
                     ));
                 });
+                // how fast the pop settles: smaller is quicker and snappier
+                if s.word_pop {
+                    slider(ui, "Pop time", &mut s.word_pop_secs, crate::model::WORD_POP_SECS_MIN..=crate::model::WORD_POP_SECS_MAX, crate::model::WORD_POP_SECS, " s", 1.0);
+                }
                 let n = s.spans(dur).len();
                 let each = if n > 0 { dur / n as f64 } else { 0.0 };
                 if s.heard() || (n > 0 && n == s.word_times.len()) {

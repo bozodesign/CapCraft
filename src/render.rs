@@ -1556,7 +1556,7 @@ impl Renderer {
             if let Some(i) = word_at(&spans, lt as f64) {
                 let wsp = spans[i];
                 // "Pop each word": the word just said shows bigger and settles (WORD_POP_SCALE)
-                let k = if s.word_pop { crate::model::word_pop_scale(lt - wsp.t0_ms as f32 / 1000.0) } else { 1.0 };
+                let k = if s.word_pop { crate::model::word_pop_scale(lt - wsp.t0_ms as f32 / 1000.0, s.word_pop_secs) } else { 1.0 };
                 let pop = s.word_pop.then(|| (wsp.start, wsp.end, (k * 1000.0).round() as u16));
                 match s.word_mode {
                     WordMode::One => {
@@ -2045,12 +2045,22 @@ mod tests {
 
     #[test]
     fn a_popping_word_shows_bigger_then_settles_and_the_text_stays_put() {
-        use crate::model::{word_pop_scale, WORD_POP_SCALE, WORD_POP_SECS};
-        assert_eq!(word_pop_scale(0.0), WORD_POP_SCALE);
-        assert!(word_pop_scale(WORD_POP_SECS / 2.0) > 1.0 && word_pop_scale(WORD_POP_SECS / 2.0) < WORD_POP_SCALE);
-        assert_eq!(word_pop_scale(WORD_POP_SECS), 1.0);
-        assert_eq!(word_pop_scale(-1.0), 1.0);
-        assert!(word_pop_scale(0.05) > word_pop_scale(0.1), "it only shrinks back");
+        use crate::model::{word_pop_scale, WORD_POP_SCALE, WORD_POP_SECS, WORD_POP_SECS_MAX, WORD_POP_SECS_MIN};
+        let d = WORD_POP_SECS;
+        assert_eq!(word_pop_scale(0.0, d), WORD_POP_SCALE);
+        assert!(word_pop_scale(d / 2.0, d) > 1.0 && word_pop_scale(d / 2.0, d) < WORD_POP_SCALE);
+        assert_eq!(word_pop_scale(d, d), 1.0);
+        assert_eq!(word_pop_scale(-1.0, d), 1.0);
+        assert!(word_pop_scale(0.05, d) > word_pop_scale(0.1, d), "it only shrinks back");
+        // its speed: a slower pop is still big when a quick one has settled
+        assert_eq!(word_pop_scale(0.15, 0.1), 1.0);
+        assert!(word_pop_scale(0.15, 0.6) > 1.1);
+        assert_eq!(word_pop_scale(0.0, 0.0), WORD_POP_SCALE, "too quick is held at the quickest");
+        assert_eq!(word_pop_scale(WORD_POP_SECS_MIN, 0.0), 1.0);
+        assert!(word_pop_scale(0.9, 5.0) > 1.0 && word_pop_scale(WORD_POP_SECS_MAX, 5.0) == 1.0);
+        // older texts read back with the usual speed
+        let old: TextStyle = serde_json::from_str(&serde_json::to_string(&TextStyle::new("a", TextKind::Caption)).unwrap().replace(",\"word_pop_secs\":0.2", "")).unwrap();
+        assert_eq!(old.word_pop_secs, WORD_POP_SECS);
         let mut s = TextStyle::new("one two three", TextKind::Caption);
         s.stroke = false;
         let ink = |f: &Frame| f.data.chunks(4).filter(|p| p[3] > 128).count();

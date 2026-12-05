@@ -1109,14 +1109,22 @@ pub const WORD_HIGHLIGHT_DEFAULT: [u8; 4] = [255, 214, 10, 255];
 /// word-by-word animations in downloaded effect packs, not in its code.
 pub const WORD_POP_SCALE: f32 = 1.3;
 pub const WORD_POP_SECS: f32 = 0.2;
+/// How quick the person may make it (the person's request: the pop's speed can be set): from a
+/// snap of 0.05 s to a slow settle of 1 s, each text keeping its own (`TextStyle::word_pop_secs`).
+pub const WORD_POP_SECS_MIN: f32 = 0.05;
+pub const WORD_POP_SECS_MAX: f32 = 1.0;
+fn word_pop_secs_default() -> f32 {
+    WORD_POP_SECS
+}
 
-/// How big a popping word is `since` seconds after it's said: `WORD_POP_SCALE` at once, easing
-/// out to 1 (a quadratic ease, fastest at first).
-pub fn word_pop_scale(since: f32) -> f32 {
-    if !(since >= 0.0) || since >= WORD_POP_SECS {
+/// How big a popping word is `since` seconds after it's said when it settles over `secs`:
+/// `WORD_POP_SCALE` at once, easing out to 1 (a quadratic ease, fastest at first).
+pub fn word_pop_scale(since: f32, secs: f32) -> f32 {
+    let secs = secs.clamp(WORD_POP_SECS_MIN, WORD_POP_SECS_MAX);
+    if !(since >= 0.0) || since >= secs {
         return 1.0;
     }
-    let k = 1.0 - since / WORD_POP_SECS;
+    let k = 1.0 - since / secs;
     1.0 + (WORD_POP_SCALE - 1.0) * k * k
 }
 fn word_highlight_default() -> [u8; 4] {
@@ -1401,6 +1409,9 @@ pub struct TextStyle {
     /// Word by word: each word pops (shows bigger, then settles) when it's said.
     #[serde(default)]
     pub word_pop: bool,
+    /// How long a popping word takes to settle (seconds): smaller is a quicker, snappier pop.
+    #[serde(default = "word_pop_secs_default")]
+    pub word_pop_secs: f32,
     /// The language the words were translated into (a code such as "es"), for captions made by
     /// translating another track; None for words as typed or heard.
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -1463,6 +1474,7 @@ impl TextStyle {
             word_texts: vec![],
             case: TextCase::None,
             word_pop: false,
+            word_pop_secs: WORD_POP_SECS,
             lang: None,
             from_text: None,
         }
