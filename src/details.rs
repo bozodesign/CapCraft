@@ -1056,11 +1056,13 @@ impl App {
                 .on_hover_text("Off: colour grain, as film's three colour layers each have their own. On: grey grain only")
                 .on_disabled_hover_text("Turn Grain up first (or ✨ adds it)");
             ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                let b = icon_button_on(ui, !on, false, "✨", "Add grain: the soft moving texture of cinema film, at half strength (where an effect starts in the original). The \"Cinema film\" look above has it too.");
+                let b = icon_button_on(ui, !on, false, "✨", "Add grain: the soft moving texture of cinema film, at half strength (where an effect starts in the original), with the size and colour set below. The \"Cinema film\" look above has it too.");
                 if b.clicked() {
+                    // only the strength: each of an effect's settings keeps its own value and
+                    // goes back to its own default only when reset (the original keeps a name,
+                    // value and default_value per setting, from_json
+                    // PersistentEffectAdjustParamsInfo videoeditor.dll 0x180c58cc0)
                     g.grain = crate::model::EFFECT_VALUE_DEFAULT;
-                    g.grain_size = crate::model::GRAIN_SIZE_DEFAULT;
-                    g.grain_mono = false;
                 }
             });
         });
