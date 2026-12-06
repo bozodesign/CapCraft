@@ -1316,6 +1316,7 @@ impl App {
         // ---- drops from the library
         let mut drop_line: Option<(f32, Option<Rect>)> = None;
         let mut lib_mv: Option<MovePreview> = None;
+        let mut trans_aim: Option<(TransitionKind, Result<usize, String>, Pos2)> = None;
         if let Some(item) = self.lib_drag.clone() {
             if let Some(p) = ui.ctx().pointer_interact_pos().filter(|p| area.contains(*p)) {
                 // over a track: that one; just above or below the main track: the main track
@@ -1339,6 +1340,12 @@ impl App {
                 // aside, as when a clip on the timeline is dragged in between others
                 if let LibItem::Media(mid) = &item {
                     lib_mv = self.lib_drop_preview(*mid, row, above, t);
+                }
+                // a transition: no line; the cut it will go into lights up, or the reason it
+                // can't go anywhere shows beside the pointer
+                if let LibItem::Transition(k) = &item {
+                    drop_line = None;
+                    trans_aim = Some((*k, self.transition_target(Some(view.t(p.x))), p));
                 }
                 if ui.input(|i| i.pointer.any_released()) {
                     match item {
@@ -1378,6 +1385,7 @@ impl App {
                     self.lib_drag = None;
                     lib_mv = None;
                     drop_line = None;
+                    trans_aim = None;
                 }
             }
         }
@@ -1501,6 +1509,33 @@ impl App {
                     let r = Rect::from_min_size(pos2(view.x(c.start), y), vec2(w, fh));
                     painter.rect_filled(r.translate(vec2(0.0, 3.0)), 4.0, Color32::from_black_alpha(90));
                     self.draw_clip(&painter, &c, row.kind, r, true, false, view, content);
+                }
+            }
+        }
+        // a transition being dragged: the cut it will go into, lit with its name; or why it can't
+        if let Some((k, aim, p)) = &trans_aim {
+            match aim {
+                Ok(i) => {
+                    let mi = self.project.main_index();
+                    if let Some(row) = rows.iter().find(|r| r.ti == mi) {
+                        if *i + 1 < self.project.tracks[mi].clips.len() {
+                            let jc = self.junction_center(row, view, *i);
+                            let jr = Rect::from_center_size(jc, vec2(30.0, row.rect.height() - 4.0));
+                            painter.rect_filled(jr, 5.0, Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 90));
+                            painter.rect_stroke(jr, 5.0, Stroke::new(2.0_f32, ACCENT), StrokeKind::Inside);
+                            painter.text(jc, Align2::CENTER_CENTER, "🔀", FontId::proportional(14.0), Color32::WHITE);
+                            let g = painter.layout_no_wrap(format!("{} here", k.name()), FontId::proportional(12.0), BG0);
+                            let lr = Rect::from_center_size(pos2(jc.x, jr.top() - 13.0), g.size() + vec2(12.0, 6.0));
+                            painter.rect_filled(lr, 4.0, Color32::WHITE);
+                            painter.galley(lr.min + vec2(6.0, 3.0), g, BG0);
+                        }
+                    }
+                }
+                Err(why) => {
+                    let g = painter.layout(why.clone(), FontId::proportional(12.0), Color32::WHITE, 320.0);
+                    let r = Rect::from_min_size(*p + vec2(14.0, 24.0), g.size() + vec2(12.0, 8.0));
+                    painter.rect_filled(r, 5.0, Color32::from_rgb(150, 60, 40));
+                    painter.galley(r.min + vec2(6.0, 4.0), g, Color32::WHITE);
                 }
             }
         }

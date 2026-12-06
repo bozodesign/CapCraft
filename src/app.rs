@@ -1352,12 +1352,15 @@ impl App {
     }
 
     /// Put a transition on the cut nearest `at` (or the selected cut, or the one nearest the playhead).
-    pub fn apply_transition(&mut self, k: TransitionKind, at: Option<f64>) {
+    /// Which cut on the main track a transition dropped or applied at `at` goes into (the index
+    /// of the clip before it), or why none can take it: the cut nearest the time (or the
+    /// selected one when no time is given), checked as the original's addVideoTransition
+    /// (0x182909700) checks: none after the last clip, none longer than half the clip before.
+    pub fn transition_target(&self, at: Option<f64>) -> Result<usize, String> {
         let mi = self.project.main_index();
         let clips = &self.project.tracks[mi].clips;
         if clips.len() < 2 {
-            self.notify("Transitions go between two clips on the main track");
-            return;
+            return Err("Transitions go between two clips on the main track: put a second clip there, or cut one (Ctrl+B)".into());
         }
         let target = match (self.selection, at) {
             (Selection::Transition(id), None) => clips.iter().position(|c| c.id == id),
@@ -1370,23 +1373,32 @@ impl App {
                 })
             }
         };
-        if let Some(i) = target {
-            // addVideoTransition (0x182909700): no transition after the last clip, and none
-            // longer than half of the clip it follows
-            if i + 1 >= clips.len() {
-                self.notify("A transition can't go after the last clip");
-                return;
+        let i = target.ok_or("Drop it on a cut between two clips on the main track")?;
+        if i + 1 >= clips.len() {
+            return Err("A transition can't go after the last clip".into());
+        }
+        let dur = clips[i].transition.map(|t| t.duration).unwrap_or(TRANSITION_DEFAULT);
+        if clips[i].duration * TRANSITION_MAX_SHARE < dur {
+            return Err(format!("The clip before this cut is too short for a transition: it needs at least {:.1} s", dur / TRANSITION_MAX_SHARE));
+        }
+        Ok(i)
+    }
+
+    pub fn apply_transition(&mut self, k: TransitionKind, at: Option<f64>) {
+        match self.transition_target(at) {
+            Err(e) => self.notify(e),
+            Ok(i) => {
+                let mi = self.project.main_index();
+                let clips = &self.project.tracks[mi].clips;
+                let id = clips[i].id;
+                let dur = clips[i].transition.map(|t| t.duration).unwrap_or(TRANSITION_DEFAULT);
+                let b = clips[i + 1].start;
+                let c = &mut self.project.tracks[mi].clips[i];
+                c.transition = Some(Transition { kind: k, duration: dur });
+                self.selection = Selection::Transition(id);
+                self.project.relayout();
+                self.notify(format!("{} added at the cut at {} (its length is in Details; drop another one on 🔀 to change it)", k.name(), crate::model::short_time(b)));
             }
-            let id = clips[i].id;
-            let dur = clips[i].transition.map(|t| t.duration).unwrap_or(TRANSITION_DEFAULT);
-            if clips[i].duration * TRANSITION_MAX_SHARE < dur {
-                self.notify("This clip is too short for the transition");
-                return;
-            }
-            let c = &mut self.project.tracks[mi].clips[i];
-            c.transition = Some(Transition { kind: k, duration: dur });
-            self.selection = Selection::Transition(id);
-            self.project.relayout();
         }
     }
 
