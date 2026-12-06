@@ -2199,6 +2199,14 @@ impl Project {
             if tr.kind != TrackKind::Main {
                 tr.clips.sort_by(|a, b| a.start.total_cmp(&b.start));
             }
+            // a track's last clip has no transition after it, on overlays as on the main track:
+            // the original's DraftUpdate::adjust_track_target_start_time (videoeditor.dll
+            // 0x1810b7360) takes it off the last segment of whichever track it re-lays
+            if tr.kind == TrackKind::Overlay {
+                if let Some(last) = tr.clips.last_mut() {
+                    last.transition = None;
+                }
+            }
         }
         // drop empty extra tracks
         self.tracks.retain(|t| t.kind == TrackKind::Main || !t.clips.is_empty());

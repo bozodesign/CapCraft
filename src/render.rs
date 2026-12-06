@@ -1864,6 +1864,11 @@ mod tests {
         assert!(!overlay_joined(&p.tracks.last().unwrap().clips, 0, p.fps));
         let (gap, _) = r.render(&p, 2.1, 320, 180, &mut src);
         assert!(c(&gap)[0] < 50, "{:?}", c(&gap));
+        // the track's last clip keeps no transition after it (adjust_track_target_start_time)
+        p.tracks.last_mut().unwrap().clips[1].transition = Some(Transition { kind: TransitionKind::Mix, duration: 0.5 });
+        p.relayout();
+        assert!(p.tracks.last().unwrap().clips[1].transition.is_none());
+        assert!(p.tracks.last().unwrap().clips[0].transition.is_some(), "the first keeps its own");
     }
 
     #[test]
