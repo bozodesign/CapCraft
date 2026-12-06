@@ -1377,7 +1377,10 @@ impl App {
         if i + 1 >= clips.len() {
             return Err("A transition can't go after the last clip".into());
         }
-        let dur = clips[i].transition.map(|t| t.duration).unwrap_or(TRANSITION_DEFAULT);
+        // a dropped transition brings its own length, also onto a cut that has one: the
+        // original writes the request's length into the transition, new or reused
+        // (addVideoTransition 0x182909700, after MaterialTransition 0x18091db90 for a new one)
+        let dur = TRANSITION_DEFAULT;
         if !crate::model::transition_fits(clips[i].duration, dur) {
             return Err(format!("The clip before this cut is too short for a transition: it needs at least {:.1} s", dur / TRANSITION_MAX_SHARE));
         }
@@ -1391,13 +1394,13 @@ impl App {
                 let mi = self.project.main_index();
                 let clips = &self.project.tracks[mi].clips;
                 let id = clips[i].id;
-                let dur = clips[i].transition.map(|t| t.duration).unwrap_or(TRANSITION_DEFAULT);
+                let dur = TRANSITION_DEFAULT;
                 let b = clips[i + 1].start;
                 let c = &mut self.project.tracks[mi].clips[i];
                 c.transition = Some(Transition { kind: k, duration: dur });
                 self.selection = Selection::Transition(id);
                 self.project.relayout();
-                self.notify(format!("{} added at the cut at {} (its length is in Details; drop another one on 🔀 to change it)", k.name(), crate::model::short_time(b)));
+                self.notify(format!("{} ({:.1} s) added at the cut at {}: change its length in Details; dropping another one there swaps it", k.name(), dur, crate::model::short_time(b)));
             }
         }
     }
