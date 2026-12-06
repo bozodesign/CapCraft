@@ -30,7 +30,7 @@ pub fn tools() -> Vec<Value> {
         json!({"name": "set_clip", "description": format!("Change a clip: speed ({SPEED_MIN} to {SPEED_MAX}; its length changes with it), volume (0 to {VOLUME_MAX}, 1 is as recorded), fade in/out (seconds), and where it sits: x and y (0 is the centre, 1 the edge), scale (1 is its own size), rotation (degrees), opacity (0 to 1), flips."), "inputSchema": {"type": "object", "properties": {"id": id, "speed": {"type": "number"}, "volume": {"type": "number"}, "fade_in": {"type": "number"}, "fade_out": {"type": "number"}, "x": {"type": "number"}, "y": {"type": "number"}, "scale": {"type": "number"}, "rotation": {"type": "number"}, "opacity": {"type": "number"}, "flip_h": {"type": "boolean"}, "flip_v": {"type": "boolean"}}, "required": ["id"]}}),
         json!({"name": "set_filter", "description": format!("Put a filter on a video or picture clip: {}. Strength 0 to 1.", names(&Filter::ALL, Filter::name)), "inputSchema": {"type": "object", "properties": {"id": id, "filter": {"type": "string"}, "strength": {"type": "number"}}, "required": ["id", "filter"]}}),
         json!({"name": "set_effect", "description": format!("Put an effect on a video or picture clip: {}.", names(&VideoEffect::ALL, VideoEffect::name)), "inputSchema": {"type": "object", "properties": {"id": id, "effect": {"type": "string"}}, "required": ["id", "effect"]}}),
-        json!({"name": "set_transition", "description": format!("Put a transition after a main-track clip (into the next one): {}, or \"none\" to take it off. Duration in seconds, at most half the clip.", names(&TransitionKind::ALL, TransitionKind::name)), "inputSchema": {"type": "object", "properties": {"id": id, "kind": {"type": "string"}, "duration": {"type": "number"}}, "required": ["id", "kind"]}}),
+        json!({"name": "set_transition", "description": format!("Put a transition after a clip (into the next one): on the main track, or on an overlay track when the next clip starts where this one ends: {}, or \"none\" to take it off. Duration in seconds, at most half the clip.", names(&TransitionKind::ALL, TransitionKind::name)), "inputSchema": {"type": "object", "properties": {"id": id, "kind": {"type": "string"}, "duration": {"type": "number"}}, "required": ["id", "kind"]}}),
         json!({"name": "add_text", "description": "Add a title text (or a caption) at a time (seconds), lasting `duration` seconds.", "inputSchema": {"type": "object", "properties": {"text": {"type": "string"}, "start": {"type": "number", "minimum": 0}, "duration": {"type": "number"}, "caption": {"type": "boolean", "default": false}}, "required": ["text", "start"]}}),
         json!({"name": "set_text", "description": "Change a text clip: its words, size (5 is a usual caption on a wide video, 15 a title), colour (\"#RRGGBB\"), font, bold.", "inputSchema": {"type": "object", "properties": {"id": id, "text": {"type": "string"}, "size": {"type": "number"}, "color": {"type": "string"}, "font": {"type": "string"}, "bold": {"type": "boolean"}}, "required": ["id"]}}),
         json!({"name": "set_track", "description": "Hide or show a track in the video, turn its sound off or on, lock or unlock it.", "inputSchema": {"type": "object", "properties": {"track": track, "hidden": {"type": "boolean"}, "muted": {"type": "boolean"}, "locked": {"type": "boolean"}}, "required": ["track"]}}),
@@ -296,8 +296,12 @@ impl App {
                 Ok(format!("Clip {id}: effect {}.", e.name()))
             }),
             "set_transition" => open_clip(self).and_then(|(ti, ci, id)| {
-                if self.project.tracks[ti].kind != TrackKind::Main {
-                    return Err("Transitions go between clips on the main track".into());
+                let overlay = self.project.tracks[ti].kind == TrackKind::Overlay;
+                if !matches!(self.project.tracks[ti].kind, TrackKind::Main | TrackKind::Overlay) {
+                    return Err("Transitions go between clips on the main track or two touching clips on an overlay".into());
+                }
+                if overlay && !crate::model::overlay_joined(&self.project.tracks[ti].clips, ci, self.project.fps) {
+                    return Err("On an overlay track a transition goes between two clips that touch end to end: move the next clip to start where this one ends".into());
                 }
                 let n = self.project.tracks[ti].clips.len();
                 let want = s("kind");

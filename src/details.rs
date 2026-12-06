@@ -518,8 +518,9 @@ impl App {
         ui.separator();
         let mut apply_all = false;
         let mut remove = false;
-        let mi = self.project.main_index();
-        let idx = self.project.tracks[mi].clips.iter().position(|c| c.id == id).unwrap_or(0);
+        // the transition's own track: the main one or an overlay
+        let Some((mi, idx)) = self.project.find_clip(id) else { return };
+        let overlay = self.project.tracks[mi].kind == TrackKind::Overlay;
         let max = {
             let cl = &self.project.tracks[mi].clips;
             if idx + 1 < cl.len() {
@@ -555,11 +556,16 @@ impl App {
             }
         });
         if apply_all {
-            let n = self.project.tracks[mi].clips.len();
-            for c in self.project.tracks[mi].clips.iter_mut().take(n.saturating_sub(1)) {
-                c.transition = Some(kind);
+            let fps = self.project.fps;
+            let cuts: Vec<usize> = {
+                let cl = &self.project.tracks[mi].clips;
+                (0..cl.len().saturating_sub(1)).filter(|&i| !overlay || crate::model::overlay_joined(cl, i, fps)).collect()
+            };
+            for &i in &cuts {
+                self.project.tracks[mi].clips[i].transition = Some(kind);
             }
-            self.notify("Transition applied to every cut");
+            self.project.relayout();
+            self.notify(format!("Transition applied to every cut on this track ({})", cuts.len()));
         }
         if remove {
             self.delete_selected();

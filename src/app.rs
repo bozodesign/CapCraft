@@ -1351,29 +1351,41 @@ impl App {
         }
     }
 
-    /// Put a transition on the cut nearest `at` (or the selected cut, or the one nearest the playhead).
-    /// Which cut on the main track a transition dropped or applied at `at` goes into (the index
-    /// of the clip before it), or why none can take it: the cut nearest the time (or the
-    /// selected one when no time is given), checked as the original's addVideoTransition
-    /// (0x182909700) checks: none after the last clip, none longer than half the clip before.
-    pub fn transition_target(&self, at: Option<f64>) -> Result<usize, String> {
-        let mi = self.project.main_index();
-        let clips = &self.project.tracks[mi].clips;
-        if clips.len() < 2 {
-            return Err("Transitions go between two clips on the main track: put a second clip there, or cut one (Ctrl+B)".into());
+    /// Which cut a transition dropped or applied at `at` goes into, as (track, index of the clip
+    /// before it), or why none can take it. `track` names an overlay track the transition was
+    /// dropped on; otherwise the main track (or the selected transition's own track when no time
+    /// is given). The cut nearest the time is taken, checked as the original's
+    /// addVideoTransition (0x182909700) checks: none after the last clip, none longer than half
+    /// the clip before. On an overlay track only clips that touch end to end share a cut
+    /// (`model::overlay_joined`); the original's function also works on a clip's own track,
+    /// whichever video track it's on.
+    pub fn transition_target(&self, at: Option<f64>, track: Option<usize>) -> Result<(usize, usize), String> {
+        let fps = self.project.fps;
+        let selected = match self.selection {
+            Selection::Transition(id) if at.is_none() => self.project.find_clip(id),
+            _ => None,
+        };
+        let ti = selected.map(|s| s.0).or(track.filter(|&t| self.project.tracks.get(t).is_some_and(|tr| tr.kind == TrackKind::Overlay))).unwrap_or(self.project.main_index());
+        let overlay = self.project.tracks[ti].kind == TrackKind::Overlay;
+        let clips = &self.project.tracks[ti].clips;
+        if self.project.tracks[ti].locked {
+            return Err("That track is locked: unlock it first".into());
         }
-        let target = match (self.selection, at) {
-            (Selection::Transition(id), None) => clips.iter().position(|c| c.id == id),
-            _ => {
+        let cuts: Vec<usize> = (0..clips.len().saturating_sub(1)).filter(|&i| !overlay || crate::model::overlay_joined(clips, i, fps)).collect();
+        if cuts.is_empty() {
+            return Err(if overlay {
+                "On an overlay track a transition goes between two clips that touch end to end: put them next to each other, or cut one (Ctrl+B)".into()
+            } else {
+                "Transitions go between two clips on the main track (or two touching clips on an overlay): put a second clip there, or cut one (Ctrl+B)".into()
+            });
+        }
+        let i = match selected {
+            Some((_, ci)) => ci,
+            None => {
                 let t = at.unwrap_or(self.playhead);
-                (0..clips.len() - 1).min_by(|&a, &b| {
-                    let da = (clips[a].end() - t).abs();
-                    let db = (clips[b].end() - t).abs();
-                    da.total_cmp(&db)
-                })
+                cuts.iter().copied().min_by(|&a, &b| (clips[a].end() - t).abs().total_cmp(&(clips[b].end() - t).abs())).unwrap_or(0)
             }
         };
-        let i = target.ok_or("Drop it on a cut between two clips on the main track")?;
         if i + 1 >= clips.len() {
             return Err("A transition can't go after the last clip".into());
         }
@@ -1384,19 +1396,25 @@ impl App {
         if !crate::model::transition_fits(clips[i].duration, dur) {
             return Err(format!("The clip before this cut is too short for a transition: it needs at least {:.1} s", dur / TRANSITION_MAX_SHARE));
         }
-        Ok(i)
+        Ok((ti, i))
     }
 
+    /// Put a transition on the cut nearest `at` (or the selected cut, or the one nearest the
+    /// playhead) on the main track.
     pub fn apply_transition(&mut self, k: TransitionKind, at: Option<f64>) {
-        match self.transition_target(at) {
+        self.apply_transition_on(k, at, None);
+    }
+
+    /// `apply_transition`, on an overlay track when `track` names one.
+    pub fn apply_transition_on(&mut self, k: TransitionKind, at: Option<f64>, track: Option<usize>) {
+        match self.transition_target(at, track) {
             Err(e) => self.notify(e),
-            Ok(i) => {
-                let mi = self.project.main_index();
-                let clips = &self.project.tracks[mi].clips;
+            Ok((ti, i)) => {
+                let clips = &self.project.tracks[ti].clips;
                 let id = clips[i].id;
                 let dur = TRANSITION_DEFAULT;
                 let b = clips[i + 1].start;
-                let c = &mut self.project.tracks[mi].clips[i];
+                let c = &mut self.project.tracks[ti].clips[i];
                 c.transition = Some(Transition { kind: k, duration: dur });
                 self.selection = Selection::Transition(id);
                 self.project.relayout();

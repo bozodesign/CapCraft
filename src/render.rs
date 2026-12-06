@@ -1597,13 +1597,16 @@ impl Renderer {
         Some(LayerBox { clip_id: c.id, cx: pl.cx, cy: pl.cy, hw: f.w as f32 * pl.sx.abs() / 2.0, hh: f.h as f32 * pl.sy.abs() / 2.0, rot: pl.rot })
     }
 
-    fn transition(&self, out: &mut Frame, a: &Frame, b: &Frame, kind: TransitionKind, p: f32) {
+    /// Mix two whole pictures for a transition at progress `p`. `bg` is what's behind them when
+    /// they slide, shrink or spin away: black on the main track, see-through on an overlay so
+    /// the video under it shows.
+    fn transition(&self, out: &mut Frame, a: &Frame, b: &Frame, kind: TransitionKind, p: f32, bg: [u8; 4]) {
         let (cw, ch) = (out.w as f32, out.h as f32);
         let e = smoothstep(0.0, 1.0, p);
         let full = |out: &mut Frame, f: &Frame, cx: f32, cy: f32, s: f32, rot: f32, op: f32| {
             composite(out, f, &Place { cx, cy, sx: s, sy: s, rot, opacity: op });
         };
-        let black = |out: &mut Frame| fill_px(out, [0, 0, 0, 255]);
+        let black = |out: &mut Frame| fill_px(out, bg);
         match kind {
             TransitionKind::Mix => lerp_frames(out, a, b, p),
             TransitionKind::BlackFade | TransitionKind::WhiteFlash => {
@@ -1734,7 +1737,7 @@ impl Renderer {
                     if let Some(b) = self.draw_visual(&mut fb, p, cb, t, src, true) {
                         boxes.push(b);
                     }
-                    self.transition(&mut out, &fa, &fb, ca.transition.unwrap().kind, prog);
+                    self.transition(&mut out, &fa, &fb, ca.transition.unwrap().kind, prog, [0, 0, 0, 255]);
                 } else if let Some(&i) = active.last() {
                     if let Some(b) = self.draw_visual(&mut out, p, &main.clips[i], t, src, true) {
                         boxes.push(b);
@@ -1743,7 +1746,34 @@ impl Renderer {
             }
         }
         for tr in p.tracks.iter().filter(|t| t.kind == TrackKind::Overlay && !t.hidden) {
-            for c in tr.clips.iter().filter(|c| crate::model::shows_at(c, t)) {
+            // a transition between two touching overlay clips plays across their cut: half its
+            // length before, half after, each clip holding its edge frame past the cut
+            let mut busy: Vec<u64> = vec![];
+            for i in 0..tr.clips.len() {
+                let (ca, cb) = match (tr.clips.get(i), tr.clips.get(i + 1)) {
+                    (Some(a), Some(b)) if a.transition.is_some() && crate::model::overlay_joined(&tr.clips, i, p.fps) => (a, b),
+                    _ => continue,
+                };
+                let len = Project::transition_len(&tr.clips, i);
+                let cut = ca.end();
+                if len <= 1e-3 || t < cut - len / 2.0 || t >= cut + len / 2.0 {
+                    continue;
+                }
+                let prog = ((t - (cut - len / 2.0)) / len).clamp(0.0, 1.0) as f32;
+                let edge = 1e-4;
+                let mut fa = Frame::filled(cw, ch, [0, 0, 0, 0]);
+                let mut fb = Frame::filled(cw, ch, [0, 0, 0, 0]);
+                self.draw_visual(&mut fa, p, ca, t.min(ca.end() - edge).max(ca.start), src, false);
+                if let Some(b) = self.draw_visual(&mut fb, p, cb, t.max(cb.start).min(cb.end() - edge), src, false) {
+                    boxes.push(b);
+                }
+                let mut layer = Frame::filled(cw, ch, [0, 0, 0, 0]);
+                self.transition(&mut layer, &fa, &fb, ca.transition.unwrap().kind, prog, [0, 0, 0, 0]);
+                composite(&mut out, &layer, &Place { cx: cw as f32 / 2.0, cy: ch as f32 / 2.0, sx: 1.0, sy: 1.0, rot: 0.0, opacity: 1.0 });
+                busy.push(ca.id);
+                busy.push(cb.id);
+            }
+            for c in tr.clips.iter().filter(|c| crate::model::shows_at(c, t) && !busy.contains(&c.id)) {
                 if let Some(b) = self.draw_visual(&mut out, p, c, t, src, false) {
                     boxes.push(b);
                 }
@@ -1796,6 +1826,44 @@ mod tests {
             let (b, _) = r.render(&p, 3.12 + 2.5, 640, 360, &mut src);
             assert!(a.data != b.data, "{mode:?}: the caption looks the same while different words are said");
         }
+    }
+
+    /// Two overlay clips that touch take a transition across their cut, drawn over the video
+    /// under them; clips with a gap between them don't.
+    #[test]
+    fn a_transition_plays_between_two_touching_overlay_clips() {
+        let mut p = Project::new("ov");
+        let (red, blue) = (p.new_id(), p.new_id());
+        for (id, c) in [(red, [255, 0, 0, 255]), (blue, [0, 0, 255, 255])] {
+            p.media.push(Media { id, kind: MediaKind::Color, path: String::new(), name: "c".into(), duration: 0.0, width: 1920, height: 1080, has_audio: false, fps: 30.0, color: c, color2: c });
+        }
+        let (ia, ib) = (p.new_id(), p.new_id());
+        let mut a = Clip::new(ia, Some(red), 0.0, 2.0);
+        a.transform.scale = 0.5;
+        a.transition = Some(Transition { kind: TransitionKind::Mix, duration: 0.5 });
+        let mut b = Clip::new(ib, Some(blue), 2.0, 2.0);
+        b.transform.scale = 0.5;
+        let tid = p.new_id();
+        p.tracks.push(Track { id: tid, kind: TrackKind::Overlay, clips: vec![a, b], muted: false, hidden: false, locked: false });
+        p.relayout();
+        assert!(overlay_joined(&p.tracks.last().unwrap().clips, 0, p.fps));
+        let mut r = Renderer::new();
+        let mut src = Asked(vec![]);
+        let px = |f: &Frame, x: usize, y: usize| { let i = (y * f.w + x) * 4; [f.data[i], f.data[i + 1], f.data[i + 2], f.data[i + 3]] };
+        let (before, _) = r.render(&p, 1.0, 320, 180, &mut src);
+        let (mid, _) = r.render(&p, 2.0, 320, 180, &mut src);
+        let (after, _) = r.render(&p, 3.0, 320, 180, &mut src);
+        let c = |f: &Frame| px(f, 160, 90);
+        assert!(c(&before)[0] > 200 && c(&before)[2] < 50, "red before: {:?}", c(&before));
+        assert!(c(&after)[2] > 200 && c(&after)[0] < 50, "blue after: {:?}", c(&after));
+        assert!(c(&mid)[0] > 60 && c(&mid)[2] > 60, "mixed at the cut: {:?}", c(&mid));
+        // outside the overlay the video under it (here none: black) still shows
+        assert_eq!(&px(&mid, 5, 5)[..3], &[0, 0, 0]);
+        // with a gap between them there's no transition: red is gone just after its end
+        p.tracks.last_mut().unwrap().clips[1].start = 2.5;
+        assert!(!overlay_joined(&p.tracks.last().unwrap().clips, 0, p.fps));
+        let (gap, _) = r.render(&p, 2.1, 320, 180, &mut src);
+        assert!(c(&gap)[0] < 50, "{:?}", c(&gap));
     }
 
     #[test]

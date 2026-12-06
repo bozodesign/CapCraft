@@ -432,7 +432,7 @@ pub fn from_json(j: &Value, name: &str, probe: &dyn Fn(u64, &Path) -> Option<Med
             for r in s["extra_material_refs"].as_array().into_iter().flatten().filter_map(|r| r.as_str()) {
                 let Some(&(g, em)) = by_id.get(r) else { continue };
                 match g {
-                    "transitions" if kind == TrackKind::Main => {
+                    "transitions" if matches!(kind, TrackKind::Main | TrackKind::Overlay) => {
                         let nm = em["name"].as_str().unwrap_or("");
                         let tk = TransitionKind::ALL.iter().copied().find(|k| k.name().eq_ignore_ascii_case(nm)).unwrap_or(TransitionKind::Mix);
                         c.transition = Some(Transition { kind: tk, duration: f(&em["duration"]) / US });

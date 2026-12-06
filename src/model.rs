@@ -18,6 +18,14 @@ pub const OVERLAY_ADD_SCALE: f32 = 1.0;
 /// addVideoTransition (0x182909700): refused when the clip is shorter than twice the transition.
 pub const TRANSITION_MAX_SHARE: f64 = 0.5;
 
+/// On an overlay track, whether clip `i` and the next one touch end to end (within half a frame
+/// at `fps`), so a transition can go between them (the person's request: transitions on
+/// overlays). Overlay clips keep their own times: a transition there plays across the cut,
+/// each clip holding its edge frame, rather than sliding the later clips over.
+pub fn overlay_joined(clips: &[Clip], i: usize, fps: f64) -> bool {
+    i + 1 < clips.len() && (clips[i + 1].start - clips[i].end()).abs() <= 0.5 / fps.max(1.0)
+}
+
 /// Whether a transition of `trans` seconds may follow a clip of `clip` seconds, checked as the
 /// original's addVideoTransition (videoeditor.dll 0x182909700, "The video is too short to
 /// apply the transition effect" at line 0x63b) checks it: in whole microseconds, refused when

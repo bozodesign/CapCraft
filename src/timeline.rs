@@ -89,7 +89,8 @@ impl Row {
 #[derive(Clone, Copy, PartialEq, Debug)]
 enum Hit {
     Ruler,
-    Junction(usize),
+    /// A cut between two clips: (track, index of the clip before it).
+    Junction(usize, usize),
     Edge(u64, bool),
     Clip(u64),
     VolPoint(u64, usize),
@@ -490,8 +491,23 @@ impl App {
 
     fn junction_center(&self, row: &Row, view: View, i: usize) -> Pos2 {
         let clips = &self.project.tracks[row.ti].clips;
+        // an overlay's clips don't slide over each other: its transition sits on the cut
+        if row.kind != TrackKind::Main {
+            return pos2(view.x(clips[i].end()), row.rect.center().y);
+        }
         let tl = Project::transition_len(clips, i);
         pos2(view.x(clips[i + 1].start + tl / 2.0), row.rect.center().y)
+    }
+
+    /// The cuts a row can take a transition at: every cut on the main track, and on an overlay
+    /// track the ones between clips that touch end to end.
+    fn row_cuts(&self, row: &Row) -> Vec<usize> {
+        let clips = &self.project.tracks[row.ti].clips;
+        match row.kind {
+            TrackKind::Main => (0..clips.len().saturating_sub(1)).collect(),
+            TrackKind::Overlay => (0..clips.len().saturating_sub(1)).filter(|&i| crate::model::overlay_joined(clips, i, self.project.fps)).collect(),
+            _ => vec![],
+        }
     }
 
     /// While a clip is moved, the layout it would leave if let go now: on the main track the
@@ -661,14 +677,14 @@ impl App {
         if ruler.contains(p) {
             return Hit::Ruler;
         }
-        let mi = self.project.main_index();
-        if let Some(row) = rows.iter().find(|r| r.ti == mi) {
+        for row in rows.iter().filter(|r| matches!(r.kind, TrackKind::Main | TrackKind::Overlay)) {
             if row.rect.y_range().contains(p.y) {
-                let n = self.project.tracks[mi].clips.len();
-                for i in 0..n.saturating_sub(1) {
+                // on an overlay, a cut only shows its square once it has a transition or is
+                // hovered, as on the main track
+                for i in self.row_cuts(row) {
                     let jc = self.junction_center(row, view, i);
                     if (p.x - jc.x).abs() <= 10.0 && (p.y - jc.y).abs() <= 10.0 {
-                        return Hit::Junction(i);
+                        return Hit::Junction(row.ti, i);
                     }
                 }
             }
@@ -1069,7 +1085,7 @@ impl App {
                     Hit::Ruler if (o.x - view.x(self.playhead)).abs() > PLAYHEAD_GRAB => {
                         self.tl_drag = Some(TlDrag { kind: DragKind::Pan, clip_id: 0, grab: self.tl_scroll, orig: None, main: false, ghost: 0.0, snap_line: None, band: (0.0, 0.0), from: o, to: o, group: vec![] });
                     }
-                    Hit::Ruler | Hit::Empty | Hit::Junction(_) => {
+                    Hit::Ruler | Hit::Empty | Hit::Junction(..) => {
                         if self.playing {
                             self.stop();
                         }
@@ -1165,16 +1181,15 @@ impl App {
             if let Some(p) = ptr {
                 match self.tl_hit(&rows, view, ruler, p) {
                     Hit::Ruler => self.seek(view.t(p.x).max(0.0)),
-                    Hit::Junction(i) => {
-                        let mi = self.project.main_index();
-                        let clips = &self.project.tracks[mi].clips;
+                    Hit::Junction(ti, i) => {
+                        let clips = &self.project.tracks[ti].clips;
                         if i + 1 < clips.len() {
                             let id = clips[i].id;
                             if clips[i].transition.is_some() {
                                 self.selection = Selection::Transition(id);
                             } else {
                                 let at = clips[i].end();
-                                self.apply_transition(TransitionKind::Mix, Some(at));
+                                self.apply_transition_on(TransitionKind::Mix, Some(at), Some(ti));
                             }
                         }
                     }
@@ -1316,7 +1331,7 @@ impl App {
         // ---- drops from the library
         let mut drop_line: Option<(f32, Option<Rect>)> = None;
         let mut lib_mv: Option<MovePreview> = None;
-        let mut trans_aim: Option<(TransitionKind, Result<usize, String>, Pos2)> = None;
+        let mut trans_aim: Option<(TransitionKind, Result<(usize, usize), String>, Pos2)> = None;
         if let Some(item) = self.lib_drag.clone() {
             if let Some(p) = ui.ctx().pointer_interact_pos().filter(|p| area.contains(*p)) {
                 // over a track: that one; just above or below the main track: the main track
@@ -1345,7 +1360,8 @@ impl App {
                 // can't go anywhere shows beside the pointer
                 if let LibItem::Transition(k) = &item {
                     drop_line = None;
-                    trans_aim = Some((*k, self.transition_target(Some(view.t(p.x))), p));
+                    let on = row.filter(|r| r.kind == TrackKind::Overlay).map(|r| r.ti);
+                    trans_aim = Some((*k, self.transition_target(Some(view.t(p.x)), on), p));
                 }
                 if ui.input(|i| i.pointer.any_released()) {
                     match item {
@@ -1374,7 +1390,11 @@ impl App {
                             };
                             self.apply_filter(f, target);
                         }
-                        LibItem::Transition(k) => self.apply_transition(k, Some(view.t(p.x))),
+                        LibItem::Transition(k) => {
+                            // dropped on an overlay track: a cut there; anywhere else: the main track
+                            let on = row.filter(|r| r.kind == TrackKind::Overlay).map(|r| r.ti);
+                            self.apply_transition_on(k, Some(view.t(p.x)), on)
+                        }
                         LibItem::Group(i) => {
                             if let Some(it) = self.mylib.get(i).cloned() {
                                 let ctx = ui.ctx().clone();
@@ -1448,10 +1468,10 @@ impl App {
                     cp.text(b.center(), Align2::CENTER_CENTER, "🔗", FontId::proportional(9.0), Color32::WHITE);
                 }
             }
-            if row.kind == TrackKind::Main && tr.clips.len() > 1 && dragging_main.is_none() {
-                for i in 0..tr.clips.len() - 1 {
+            if matches!(row.kind, TrackKind::Main | TrackKind::Overlay) && tr.clips.len() > 1 && dragging_main.is_none() {
+                for i in self.row_cuts(row) {
                     let mut jc = self.junction_center(row, view, i);
-                    if let Some((_, dt)) = trim_shift.filter(|&(from, _)| i >= from) {
+                    if let Some((_, dt)) = trim_shift.filter(|&(from, _)| row.kind == TrackKind::Main && i >= from) {
                         jc.x += (dt * view.zoom as f64) as f32;
                     }
                     if jc.x < content.left() - 10.0 || jc.x > content.right() + 10.0 {
@@ -1515,10 +1535,9 @@ impl App {
         // a transition being dragged: the cut it will go into, lit with its name; or why it can't
         if let Some((k, aim, p)) = &trans_aim {
             match aim {
-                Ok(i) => {
-                    let mi = self.project.main_index();
-                    if let Some(row) = rows.iter().find(|r| r.ti == mi) {
-                        if *i + 1 < self.project.tracks[mi].clips.len() {
+                Ok((ti, i)) => {
+                    if let Some(row) = rows.iter().find(|r| r.ti == *ti) {
+                        if *i + 1 < self.project.tracks[*ti].clips.len() {
                             let jc = self.junction_center(row, view, *i);
                             let jr = Rect::from_center_size(jc, vec2(30.0, row.rect.height() - 4.0));
                             painter.rect_filled(jr, 5.0, Color32::from_rgba_unmultiplied(ACCENT.r(), ACCENT.g(), ACCENT.b(), 90));

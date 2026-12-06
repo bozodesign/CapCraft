@@ -1079,7 +1079,7 @@ impl App {
 
     fn transitions_tab(&mut self, ui: &mut egui::Ui) {
         let tip = format!(
-            "Transitions go on a cut between two clips on the main track. Drag one onto the timeline: the cut it will go into lights up; let go there. Or click it to put it on the cut nearest the playhead (or the selected 🔀). Default length {:.1} s; the clip before the cut must be at least twice that long.",
+            "Transitions go on a cut between two clips on the main track, or between two clips that touch end to end on an overlay track. Drag one onto the timeline: the cut it will go into lights up; let go there. Or click it to put it on the cut nearest the playhead (or the selected 🔀). Default length {:.1} s; the clip before the cut must be at least twice that long.",
             crate::model::TRANSITION_DEFAULT
         );
         header(ui, "Transitions", &tip, |_| {});
