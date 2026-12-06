@@ -314,7 +314,7 @@ impl App {
                 let k = TransitionKind::ALL.iter().copied().find(|k| k.name().eq_ignore_ascii_case(&want)).ok_or(format!("No transition called \"{want}\". There are: {}", names(&TransitionKind::ALL, TransitionKind::name)))?;
                 let c = &mut self.project.tracks[ti].clips[ci];
                 let dur = num("duration").unwrap_or(TRANSITION_DEFAULT).max(0.1);
-                if dur > c.duration * TRANSITION_MAX_SHARE {
+                if !crate::model::transition_fits(c.duration, dur) {
                     return Err(format!("That's too long for this clip: at most {:.2} s", c.duration * TRANSITION_MAX_SHARE));
                 }
                 c.transition = Some(Transition { kind: k, duration: dur });

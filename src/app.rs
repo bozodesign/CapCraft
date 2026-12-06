@@ -1378,7 +1378,7 @@ impl App {
             return Err("A transition can't go after the last clip".into());
         }
         let dur = clips[i].transition.map(|t| t.duration).unwrap_or(TRANSITION_DEFAULT);
-        if clips[i].duration * TRANSITION_MAX_SHARE < dur {
+        if !crate::model::transition_fits(clips[i].duration, dur) {
             return Err(format!("The clip before this cut is too short for a transition: it needs at least {:.1} s", dur / TRANSITION_MAX_SHARE));
         }
         Ok(i)

@@ -17,6 +17,16 @@ pub const TRANSITION_DEFAULT: f64 = 0.5;
 pub const OVERLAY_ADD_SCALE: f32 = 1.0;
 /// addVideoTransition (0x182909700): refused when the clip is shorter than twice the transition.
 pub const TRANSITION_MAX_SHARE: f64 = 0.5;
+
+/// Whether a transition of `trans` seconds may follow a clip of `clip` seconds, checked as the
+/// original's addVideoTransition (videoeditor.dll 0x182909700, "The video is too short to
+/// apply the transition effect" at line 0x63b) checks it: in whole microseconds, refused when
+/// half the clip (`clip_us / 2`, whole-number division) is less than the transition. So a clip
+/// exactly twice the transition takes it, and a hair's rounding never decides.
+pub fn transition_fits(clip: f64, trans: f64) -> bool {
+    let us = |s: f64| (s * 1_000_000.0).round() as i64;
+    us(clip) / 2 >= us(trans)
+}
 pub const TEXT_ANIM_LEN: f32 = 0.5;
 /// Plain text default size (saved projects).
 pub const CAPTION_SIZE_DEFAULT: f32 = 15.0;
@@ -2749,6 +2759,16 @@ pub fn short_time(t: f64) -> String {
 #[cfg(test)]
 mod media_group_tests {
     use super::*;
+
+    #[test]
+    fn a_transition_fits_a_clip_twice_its_length_counted_in_microseconds() {
+        assert!(transition_fits(1.0, 0.5), "exactly twice is fine");
+        assert!(!transition_fits(0.9, 0.5));
+        // 0.9999995 s is 1000000 µs, as the original counts it: it takes a 0.5 s transition
+        assert!(transition_fits(0.9999995, 0.5));
+        // 999 999 µs / 2 = 499 999 µs: one µs short
+        assert!(!transition_fits(0.999999, 0.5));
+    }
 
     #[test]
     fn text_animations_fit_their_clip_as_the_original_fits_them() {
